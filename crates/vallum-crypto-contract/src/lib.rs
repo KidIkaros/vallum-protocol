@@ -36,15 +36,13 @@ use vallum_crypto::{
     KemSecretKey, LegKind, SharedSecret, WireSizes, KEM_ENCAPS_RANDOMNESS,
 };
 
-/// Assert that a suite provides the leg kinds Vallum's combiner expects.
-///
-/// The default suite must be the tri-hybrid, in the canonical order.
-pub fn assert_default_legs<S: CryptoSuite + ?Sized>(suite: &S) {
+/// Assert that the legacy tri-hybrid suite keeps its canonical leg order.
+pub fn assert_tri_hybrid_legs<S: CryptoSuite + ?Sized>(suite: &S) {
     let legs = suite.leg_kinds();
     assert_eq!(
         legs,
         &[LegKind::X25519, LegKind::NtruPrime761, LegKind::MlKem768],
-        "default suite leg set/order drifted"
+        "tri-hybrid leg set/order drifted"
     );
 }
 

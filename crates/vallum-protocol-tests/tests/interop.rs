@@ -138,6 +138,12 @@ fn shipped_suites() -> Vec<SdkSuite> {
     if let Ok(tri) = SdkSuite::from_id(0x0003) {
         suites.push(tri);
     }
+    if let Ok(post) = SdkSuite::from_id(0x0004) {
+        suites.push(post);
+    }
+    if let Ok(dual) = SdkSuite::from_id(0x0006) {
+        suites.push(dual);
+    }
     suites
 }
 
@@ -437,6 +443,35 @@ fn suite_downgrade_is_rejected() {
 
     assert!(matches!(
         responder_process_init(&tri, &responder, &peer(&initiator), &init_hello, 2, &d),
+        Err(HandshakeError::SuiteMismatch { .. })
+    ));
+}
+
+#[test]
+fn same_shape_post_lattice_suites_do_not_interoperate() {
+    // 0x0004 and 0x0006 share KEM legs and ciphertext sizes but intentionally
+    // differ in combiner semantics. The suite id in the header must make the
+    // mismatch loud before either side wastes time wondering why keys differ.
+    let sha3_only = SdkSuite::from_id(0x0004).expect("post-lattice");
+    let (a, b, c, d) = seeds();
+    let initiator = StaticIdentity::generate(&sha3_only, &a).unwrap();
+    let responder = StaticIdentity::generate(&sha3_only, &b).unwrap();
+    let (mut init_hello, _) =
+        initiator_hello(&sha3_only, &initiator, &peer(&responder), 1, TIMESTAMP, &c).unwrap();
+
+    // Suite id lives at header bytes 2..4. Claim 0x0006 while the responder
+    // runs 0x0004: exactly the migration mistake this ADR boundary must refuse.
+    init_hello[2] = 0x00;
+    init_hello[3] = 0x06;
+    assert!(matches!(
+        responder_process_init(
+            &sha3_only,
+            &responder,
+            &peer(&initiator),
+            &init_hello,
+            2,
+            &d
+        ),
         Err(HandshakeError::SuiteMismatch { .. })
     ));
 }

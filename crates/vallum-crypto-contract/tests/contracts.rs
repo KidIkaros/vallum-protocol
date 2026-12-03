@@ -16,7 +16,7 @@ use vallum_crypto::{
     LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
     KEM_ENCAPS_RANDOMNESS,
 };
-use vallum_crypto_contract::{assert_default_legs, run_contract};
+use vallum_crypto_contract::{assert_tri_hybrid_legs, run_contract};
 use vallum_crypto_sdk::SdkSuite;
 
 #[test]
@@ -35,9 +35,9 @@ fn suite_0x0002_x25519_ml_kem_768() {
 }
 
 #[test]
-fn suite_0x0003_tri_hybrid_is_default() {
+fn suite_0x0003_tri_hybrid_legacy_floor() {
     let suite = SdkSuite::from_id(0x0003).expect("suite 0x0003 available");
-    assert_default_legs(&suite);
+    assert_tri_hybrid_legs(&suite);
     run_contract(&suite);
 }
 

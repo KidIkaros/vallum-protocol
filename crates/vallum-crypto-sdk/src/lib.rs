@@ -83,7 +83,7 @@ pub struct SdkSuite {
 }
 
 impl SdkSuite {
-    /// The default suite: tri-hybrid `X25519 + sntrup761 + ML-KEM-768`.
+    /// The legacy tri-hybrid floor: `X25519 + sntrup761 + ML-KEM-768`.
     #[cfg(feature = "ml-kem")]
     pub fn tri_hybrid() -> Self {
         Self {

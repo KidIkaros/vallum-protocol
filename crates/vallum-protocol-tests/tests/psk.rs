@@ -183,6 +183,12 @@ fn shipped_suites() -> Vec<SdkSuite> {
     if let Ok(tri) = SdkSuite::from_id(0x0003) {
         suites.push(tri);
     }
+    if let Ok(post) = SdkSuite::from_id(0x0004) {
+        suites.push(post);
+    }
+    if let Ok(dual) = SdkSuite::from_id(0x0006) {
+        suites.push(dual);
+    }
     suites
 }
 
