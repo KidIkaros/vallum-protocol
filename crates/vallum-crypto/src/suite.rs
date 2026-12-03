@@ -57,6 +57,8 @@ pub enum LegKind {
     NtruPrime761,
     /// ML-KEM-768 (FIPS 203).
     MlKem768,
+    /// HQC-128 (FIPS 207 code-based KEM).
+    Hqc128,
 }
 
 /// Every on-wire length a suite can produce, in bytes.

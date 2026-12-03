@@ -58,6 +58,8 @@ pub const SUITE_X25519_SNTRUP761: u16 = 0x0001;
 pub const SUITE_X25519_MLKEM768: u16 = 0x0002;
 /// Suite id: `X25519 + sntrup761 + ML-KEM-768` (default).
 pub const SUITE_TRI_HYBRID: u16 = 0x0003;
+/// Suite id: `X25519 + sntrup761 + HQC-128` (post-lattice code+lattice hedge).
+pub const SUITE_POST_LATTICE: u16 = 0x0004;
 
 /// Domain separation for per-leg seed derivation.
 const DERIVE_INFO: &[u8] = b"vallum/sdk-suite/v1";
@@ -96,6 +98,14 @@ impl SdkSuite {
         }
     }
 
+    /// `X25519 + sntrup761 + HQC-128` (post-lattice code-based diversity).
+    #[cfg(feature = "hqc")]
+    pub fn post_lattice() -> Self {
+        Self {
+            id: SUITE_POST_LATTICE,
+        }
+    }
+
     /// Resolve a suite id from the wire.
     ///
     /// # Errors
@@ -104,12 +114,18 @@ impl SdkSuite {
     pub fn from_id(id: u16) -> Result<Self, SuiteError> {
         let known = matches!(
             id,
-            SUITE_X25519_SNTRUP761 | SUITE_X25519_MLKEM768 | SUITE_TRI_HYBRID
+            SUITE_X25519_SNTRUP761 | SUITE_X25519_MLKEM768 | SUITE_TRI_HYBRID | SUITE_POST_LATTICE
         );
         #[cfg(not(feature = "ml-kem"))]
         if id == SUITE_X25519_MLKEM768 || id == SUITE_TRI_HYBRID {
             return Err(SuiteError::new(
                 "suite requires the `ml-kem` feature, which is not enabled",
+            ));
+        }
+        #[cfg(not(feature = "hqc"))]
+        if id == SUITE_POST_LATTICE {
+            return Err(SuiteError::new(
+                "suite requires the `hqc` feature, which is not enabled",
             ));
         }
         if known {
@@ -125,6 +141,7 @@ fn leg_kinds_for(id: u16) -> &'static [LegKind] {
         SUITE_X25519_SNTRUP761 => &[LegKind::X25519, LegKind::NtruPrime761],
         SUITE_X25519_MLKEM768 => &[LegKind::X25519, LegKind::MlKem768],
         SUITE_TRI_HYBRID => &[LegKind::X25519, LegKind::NtruPrime761, LegKind::MlKem768],
+        SUITE_POST_LATTICE => &[LegKind::X25519, LegKind::NtruPrime761, LegKind::Hqc128],
         _ => &[],
     }
 }
@@ -135,6 +152,7 @@ fn leg_sizes(kind: LegKind) -> (usize, usize, usize) {
         LegKind::X25519 => (32, 32, 32),
         LegKind::NtruPrime761 => (ntru::PK_SIZE, ntru::SK_SIZE, ntru::CT_SIZE),
         LegKind::MlKem768 => mlkem_leg_sizes(),
+        LegKind::Hqc128 => hqc128_leg_sizes(),
     }
 }
 
@@ -309,6 +327,111 @@ fn mlkem_decaps(
     Err(KemError::new("ML-KEM support not compiled in"))
 }
 
+// ── HQC-128 leg (feature-gated) ──────────────────────────────────────
+
+#[cfg(feature = "hqc")]
+fn hqc128_leg_sizes() -> (usize, usize, usize) {
+    use origin_crypto_sdk::pqc::hqc::{CT_SIZE, EK_SIZE, SEED_SIZE};
+    (EK_SIZE, SEED_SIZE, CT_SIZE)
+}
+
+#[cfg(not(feature = "hqc"))]
+fn hqc128_leg_sizes() -> (usize, usize, usize) {
+    (0, 0, 0)
+}
+
+#[cfg(feature = "hqc")]
+fn hqc128_keygen(
+    seed: &[u8; 32],
+    role: KemRole,
+    leg: usize,
+    pk: &mut Vec<u8>,
+    sk: &mut Vec<u8>,
+) -> Result<(), KemError> {
+    use origin_crypto_sdk::pqc::hqc::{Hqc128Kem, SEED_SIZE};
+    let mut sub = [0u8; SEED_SIZE];
+    derive(seed, role, leg, &mut sub)?;
+    let (dk, ek) = Hqc128Kem::generate_keypair_from_seed(&sub);
+    pk.extend_from_slice(&ek.as_bytes());
+    sk.extend_from_slice(&dk.to_seed());
+    Ok(())
+}
+
+#[cfg(not(feature = "hqc"))]
+fn hqc128_keygen(
+    _seed: &[u8; 32],
+    _role: KemRole,
+    _leg: usize,
+    _pk: &mut Vec<u8>,
+    _sk: &mut Vec<u8>,
+) -> Result<(), KemError> {
+    Err(KemError::new("HQC-128 support not compiled in"))
+}
+
+#[cfg(feature = "hqc")]
+fn hqc128_encaps(
+    pk: &[u8],
+    off: &mut usize,
+    randomness: &[u8; 32],
+    leg: usize,
+    ciphertext: &mut Vec<u8>,
+    secrets: &mut Vec<SharedSecret>,
+) -> Result<(), KemError> {
+    use origin_crypto_sdk::pqc::hqc::{
+        Hqc128EncapsulationKey, Hqc128Kem, EK_SIZE, MSG_SIZE, SALT_SIZE,
+    };
+    let ek_bytes: [u8; EK_SIZE] = take(pk, off)?;
+    let ek = Hqc128EncapsulationKey::from_bytes(&ek_bytes).map_err(kem_err)?;
+    let mut buf = [0u8; MSG_SIZE + SALT_SIZE];
+    encaps_derive(randomness, leg, &mut buf)?;
+    let m: [u8; MSG_SIZE] = buf[..MSG_SIZE]
+        .try_into()
+        .map_err(|_| KemError::new("hqc msg slice"))?;
+    let salt: [u8; SALT_SIZE] = buf[MSG_SIZE..]
+        .try_into()
+        .map_err(|_| KemError::new("hqc salt slice"))?;
+    let (ct, ss) = Hqc128Kem::encapsulate_deterministic(&ek, &m, &salt).map_err(kem_err)?;
+    ciphertext.extend_from_slice(&ct.as_bytes());
+    secrets.push(SharedSecret::new(ss));
+    Ok(())
+}
+
+#[cfg(not(feature = "hqc"))]
+fn hqc128_encaps(
+    _pk: &[u8],
+    _off: &mut usize,
+    _randomness: &[u8; 32],
+    _leg: usize,
+    _ciphertext: &mut Vec<u8>,
+    _secrets: &mut Vec<SharedSecret>,
+) -> Result<(), KemError> {
+    Err(KemError::new("HQC-128 support not compiled in"))
+}
+
+#[cfg(feature = "hqc")]
+fn hqc128_decaps(
+    ciphertext: &[u8],
+    off: &mut usize,
+    sk_seed: &[u8; 32],
+) -> Result<SharedSecret, KemError> {
+    use origin_crypto_sdk::pqc::hqc::{
+        Hqc128Ciphertext, Hqc128DecapsulationKey, Hqc128Kem, CT_SIZE,
+    };
+    let ct_arr: [u8; CT_SIZE] = take(ciphertext, off)?;
+    let dk = Hqc128DecapsulationKey::from_seed(sk_seed);
+    let ct = Hqc128Ciphertext::from_bytes(&ct_arr).map_err(kem_err)?;
+    Ok(SharedSecret::new(Hqc128Kem::decapsulate(&dk, &ct)))
+}
+
+#[cfg(not(feature = "hqc"))]
+fn hqc128_decaps(
+    _ciphertext: &[u8],
+    _off: &mut usize,
+    _sk_seed: &[u8; 32],
+) -> Result<SharedSecret, KemError> {
+    Err(KemError::new("HQC-128 support not compiled in"))
+}
+
 // ── the suite impl ───────────────────────────────────────────────────
 
 impl CryptoSuite for SdkSuite {
@@ -350,6 +473,7 @@ impl CryptoSuite for SdkSuite {
                     sk.extend_from_slice(&secret);
                 }
                 LegKind::MlKem768 => mlkem_keygen(seed, role, i, &mut pk, &mut sk)?,
+                LegKind::Hqc128 => hqc128_keygen(seed, role, i, &mut pk, &mut sk)?,
             }
         }
         Ok((KemPublicKey::new(pk), KemSecretKey::new(sk)))
@@ -387,6 +511,14 @@ impl CryptoSuite for SdkSuite {
                     shared_secrets.push(SharedSecret::new(ss));
                 }
                 LegKind::MlKem768 => mlkem_encaps(
+                    bytes,
+                    &mut off,
+                    randomness,
+                    i,
+                    &mut ciphertext,
+                    &mut shared_secrets,
+                )?,
+                LegKind::Hqc128 => hqc128_encaps(
                     bytes,
                     &mut off,
                     randomness,
@@ -440,6 +572,10 @@ impl CryptoSuite for SdkSuite {
                 LegKind::MlKem768 => {
                     let seed: [u8; 64] = take(sk_bytes, &mut sk_off)?;
                     out.push(mlkem_decaps(ciphertext, &mut ct_off, &seed)?);
+                }
+                LegKind::Hqc128 => {
+                    let seed: [u8; 32] = take(sk_bytes, &mut sk_off)?;
+                    out.push(hqc128_decaps(ciphertext, &mut ct_off, &seed)?);
                 }
             }
         }
