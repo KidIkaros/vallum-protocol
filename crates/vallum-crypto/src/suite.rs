@@ -326,6 +326,24 @@ pub trait CryptoSuite: Send + Sync + 'static {
     /// callers bind protocol context into either `salt` or `info`.
     fn kdf(&self, salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), KdfError>;
 
+    /// Derivation used specifically at the hybrid-combiner funnel.
+    ///
+    /// Most suites use the suite KDF unchanged. A suite whose identifier
+    /// denotes a combiner variant (notably `0x0006`, dual-KDF) overrides this
+    /// hook; every other key-schedule derivation still uses [`Self::kdf`].
+    /// Keeping the hook byte-oriented preserves provider independence while
+    /// making the combiner variant explicit rather than implicit in an id
+    /// check scattered through protocol code.
+    fn kdf_combiner(
+        &self,
+        salt: &[u8],
+        ikm: &[u8],
+        info: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), KdfError> {
+        self.kdf(salt, ikm, info, out)
+    }
+
     // ── Hash ─────────────────────────────────────────────────────────
 
     /// Domain-separated hash: `H(domain ‖ 0x00 ‖ data)`.

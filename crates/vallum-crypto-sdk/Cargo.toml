@@ -15,7 +15,7 @@ workspace = true
 default = ["ml-kem", "hqc"]
 # Enables the ML-KEM-768 leg and therefore suites 0x0002 and 0x0003.
 ml-kem = ["origin-crypto-sdk/ml-kem"]
-# Enables the HQC-128 leg and therefore post-lattice suite 0x0004.
+# Enables the HQC-128 leg and therefore post-lattice suites 0x0004/0x0006.
 hqc = ["origin-crypto-sdk/hqc"]
 
 [dependencies]

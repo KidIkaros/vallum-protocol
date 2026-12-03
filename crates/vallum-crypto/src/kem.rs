@@ -65,8 +65,8 @@ pub fn frame(parts: &[&[u8]]) -> Vec<u8> {
 ///
 /// The single combiner core: `KDF(salt, ss_1 ‖ ss_2 ‖ …, info)`. Every caller
 /// (the handshake KEM schedule, the ticket seal) goes through here so the
-/// concatenation + KDF + scrub exists once, on the abstract suite — not copied
-/// per use site, and not coupled to a concrete provider's combiner.
+/// concatenation + scrub exists once. The derivation itself is the suite's
+/// combiner hook: unchanged for existing suites, dual-KDF for suite `0x0006`.
 ///
 /// # Errors
 ///
@@ -90,7 +90,7 @@ pub fn derive_combined_key<S: CryptoSuite + ?Sized>(
         ikm.extend_from_slice(ss.as_bytes());
     }
 
-    let result = suite.kdf(salt, &ikm, info, out);
+    let result = suite.kdf_combiner(salt, &ikm, info, out);
 
     crate::scrub(&mut ikm);
     result

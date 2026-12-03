@@ -53,6 +53,34 @@ fn suite_0x0004_post_lattice_hqc128() {
 }
 
 #[test]
+fn suite_0x0006_post_lattice_dual_kdf() {
+    let suite = SdkSuite::from_id(0x0006).expect("suite 0x0006 available");
+    assert_eq!(suite.suite_id(), 0x0006);
+    assert_eq!(
+        suite.leg_kinds(),
+        &[LegKind::X25519, LegKind::NtruPrime761, LegKind::Hqc128]
+    );
+    run_contract(&suite);
+}
+
+#[test]
+fn suite_0x0006_combiner_differs_from_0x0004_single_kdf() {
+    let sha3_only = SdkSuite::from_id(0x0004).expect("suite 0x0004 available");
+    let dual = SdkSuite::from_id(0x0006).expect("suite 0x0006 available");
+    let legs = [
+        SharedSecret::new([0x11; 32]),
+        SharedSecret::new([0x22; 32]),
+        SharedSecret::new([0x33; 32]),
+    ];
+    let transcript = b"dual-combiner-contract";
+    let mut single = [0u8; 32];
+    let mut dual_out = [0u8; 32];
+    vallum_crypto::derive_kem_key(&sha3_only, transcript, &legs, &mut single).expect("single");
+    vallum_crypto::derive_kem_key(&dual, transcript, &legs, &mut dual_out).expect("dual");
+    assert_ne!(single, dual_out, "0x0006 fell back to the 0x0004 combiner");
+}
+
+#[test]
 fn unknown_suite_is_rejected() {
     assert!(
         SdkSuite::from_id(0x0100).is_err(),

@@ -15,7 +15,9 @@
 //! |----|------|----------|
 //! | `0x0001` | X25519 + sntrup761 | no |
 //! | `0x0002` | X25519 + ML-KEM-768 | no |
-//! | `0x0003` | X25519 + sntrup761 + ML-KEM-768 | **yes** |
+//! | `0x0003` | X25519 + sntrup761 + ML-KEM-768 | legacy floor |
+//! | `0x0004` | X25519 + sntrup761 + HQC-128 | no |
+//! | `0x0006` | X25519 + sntrup761 + HQC-128, dual-KDF combiner | **preferred** |
 //!
 //! ## Mapping table (SDK → suite leg)
 //!
@@ -35,7 +37,7 @@ use std::sync::Arc;
 
 use origin_crypto_sdk::chacha20_blake3::ChaCha20Blake3;
 use origin_crypto_sdk::drbg::ChaCha20Rng;
-use origin_crypto_sdk::kdf::hkdf::hkdf_sha3_256;
+use origin_crypto_sdk::kdf::hkdf::{hkdf_blake3, hkdf_sha3_256, hkdf_sha3_512};
 use origin_crypto_sdk::pqc::falcon1024::sizes as falcon_sizes;
 use origin_crypto_sdk::pqc::ntru_prime::{
     constants as ntru, Ciphertext as NtruCiphertext, NtruPrime, PrivateKey as NtruSecret,
@@ -60,6 +62,12 @@ pub const SUITE_X25519_MLKEM768: u16 = 0x0002;
 pub const SUITE_TRI_HYBRID: u16 = 0x0003;
 /// Suite id: `X25519 + sntrup761 + HQC-128` (post-lattice code+lattice hedge).
 pub const SUITE_POST_LATTICE: u16 = 0x0004;
+/// Suite id: `X25519 + sntrup761 + HQC-128` with a dual-KDF combiner.
+///
+/// The KEM legs and wire sizes are exactly `0x0004`; the identifier selects
+/// the combiner semantics. Id `0x0005` is retired in the SDK registry and is
+/// not valid here.
+pub const SUITE_POST_LATTICE_DUAL: u16 = 0x0006;
 
 /// Domain separation for per-leg seed derivation.
 const DERIVE_INFO: &[u8] = b"vallum/sdk-suite/v1";
@@ -106,6 +114,14 @@ impl SdkSuite {
         }
     }
 
+    /// `X25519 + sntrup761 + HQC-128` with the dual-KDF combiner.
+    #[cfg(feature = "hqc")]
+    pub fn post_lattice_dual() -> Self {
+        Self {
+            id: SUITE_POST_LATTICE_DUAL,
+        }
+    }
+
     /// Resolve a suite id from the wire.
     ///
     /// # Errors
@@ -114,7 +130,11 @@ impl SdkSuite {
     pub fn from_id(id: u16) -> Result<Self, SuiteError> {
         let known = matches!(
             id,
-            SUITE_X25519_SNTRUP761 | SUITE_X25519_MLKEM768 | SUITE_TRI_HYBRID | SUITE_POST_LATTICE
+            SUITE_X25519_SNTRUP761
+                | SUITE_X25519_MLKEM768
+                | SUITE_TRI_HYBRID
+                | SUITE_POST_LATTICE
+                | SUITE_POST_LATTICE_DUAL
         );
         #[cfg(not(feature = "ml-kem"))]
         if id == SUITE_X25519_MLKEM768 || id == SUITE_TRI_HYBRID {
@@ -123,7 +143,7 @@ impl SdkSuite {
             ));
         }
         #[cfg(not(feature = "hqc"))]
-        if id == SUITE_POST_LATTICE {
+        if id == SUITE_POST_LATTICE || id == SUITE_POST_LATTICE_DUAL {
             return Err(SuiteError::new(
                 "suite requires the `hqc` feature, which is not enabled",
             ));
@@ -141,7 +161,9 @@ fn leg_kinds_for(id: u16) -> &'static [LegKind] {
         SUITE_X25519_SNTRUP761 => &[LegKind::X25519, LegKind::NtruPrime761],
         SUITE_X25519_MLKEM768 => &[LegKind::X25519, LegKind::MlKem768],
         SUITE_TRI_HYBRID => &[LegKind::X25519, LegKind::NtruPrime761, LegKind::MlKem768],
-        SUITE_POST_LATTICE => &[LegKind::X25519, LegKind::NtruPrime761, LegKind::Hqc128],
+        SUITE_POST_LATTICE | SUITE_POST_LATTICE_DUAL => {
+            &[LegKind::X25519, LegKind::NtruPrime761, LegKind::Hqc128]
+        }
         _ => &[],
     }
 }
@@ -432,6 +454,36 @@ fn hqc128_decaps(
     Err(KemError::new("HQC-128 support not compiled in"))
 }
 
+// ── dual-KDF combiner (suite 0x0006) ────────────────────────────────
+
+/// XOR-combine independent HKDF-SHA3-512 and HKDF-BLAKE3 channels.
+///
+/// Vallum owns the transcript binding (the transcript is the `salt`); this
+/// adapter owns only the primitive composition. Channel labels frame the
+/// protocol `info`, so neither channel can collapse into the other or into a
+/// single-KDF use of the same label. Temporary channel outputs are scrubbed
+/// before return.
+#[cfg(feature = "hqc")]
+fn dual_kdf(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), KdfError> {
+    if out.is_empty() || out.len() > 255 * 32 {
+        return Err(KdfError::new("invalid dual-KDF output length"));
+    }
+    let sha_info = vallum_crypto::frame(&[b"vallum/combiner/dual/sha3/v1", info]);
+    let blake_info = vallum_crypto::frame(&[b"vallum/combiner/dual/blake3/v1", info]);
+    let mut k_sha = vec![0u8; out.len()];
+    let mut k_blake = vec![0u8; out.len()];
+    let r_sha = hkdf_sha3_512(ikm, Some(salt), &sha_info, &mut k_sha);
+    let r_blake = hkdf_blake3(ikm, Some(salt), &blake_info, &mut k_blake);
+    if r_sha.is_ok() && r_blake.is_ok() {
+        for (out, (a, b)) in out.iter_mut().zip(k_sha.iter().zip(&k_blake)) {
+            *out = a ^ b;
+        }
+    }
+    vallum_crypto::scrub(&mut k_sha);
+    vallum_crypto::scrub(&mut k_blake);
+    r_sha.and(r_blake).map_err(|e| KdfError::new(e.to_string()))
+}
+
 // ── the suite impl ───────────────────────────────────────────────────
 
 impl CryptoSuite for SdkSuite {
@@ -584,6 +636,20 @@ impl CryptoSuite for SdkSuite {
 
     fn kdf(&self, salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), KdfError> {
         hkdf_sha3_256(ikm, Some(salt), info, out).map_err(|e| KdfError::new(e.to_string()))
+    }
+
+    fn kdf_combiner(
+        &self,
+        salt: &[u8],
+        ikm: &[u8],
+        info: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), KdfError> {
+        #[cfg(feature = "hqc")]
+        if self.id == SUITE_POST_LATTICE_DUAL {
+            return dual_kdf(salt, ikm, info, out);
+        }
+        self.kdf(salt, ikm, info, out)
     }
 
     fn hash(&self, domain: &[u8], data: &[u8]) -> [u8; 32] {
