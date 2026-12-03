@@ -51,28 +51,25 @@ fn sessions(suite: &SdkSuite) -> (Sender, Receiver) {
     (sender, receiver)
 }
 
-fn benches(c: &mut Criterion) {
-    let Ok(suite) = SdkSuite::from_id(0x0003) else {
-        return;
-    };
-    let (mut sender, mut receiver) = sessions(&suite);
+fn bench_data_plane(c: &mut Criterion, suite: &SdkSuite, label: &str) {
+    let (mut sender, mut receiver) = sessions(suite);
 
     for size in [64usize, 512, MAX_PAYLOAD] {
         let payload = vec![0x5Au8; size];
 
-        let mut group = c.benchmark_group(format!("seal/{size}"));
+        let mut group = c.benchmark_group(format!("{label}/seal/{size}"));
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_function("seal", |b| {
-            b.iter(|| black_box(sender.seal(&suite, black_box(&payload)).expect("seal")));
+            b.iter(|| black_box(sender.seal(suite, black_box(&payload)).expect("seal")));
         });
         group.finish();
 
-        let mut group = c.benchmark_group(format!("open/{size}"));
+        let mut group = c.benchmark_group(format!("{label}/open/{size}"));
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_function("open", |b| {
             b.iter_batched(
-                || sender.seal(&suite, &payload).expect("seal"),
-                |packet| black_box(receiver.open(&suite, &packet).expect("open")),
+                || sender.seal(suite, &payload).expect("seal"),
+                |packet| black_box(receiver.open(suite, &packet).expect("open")),
                 BatchSize::SmallInput,
             );
         });
@@ -82,12 +79,25 @@ fn benches(c: &mut Criterion) {
     // The padded seal P5 uses to close the length channel: every packet becomes
     // the same on-wire size, which costs the padding.
     let payload = vec![0x5Au8; 512];
-    let mut group = c.benchmark_group("seal_padded/1400");
+    let mut group = c.benchmark_group(format!("{label}/seal_padded/1400"));
     group.throughput(Throughput::Bytes(1_400));
     group.bench_function("seal_padded", |b| {
-        b.iter(|| black_box(sender.seal_padded(&suite, &payload, 1_400).expect("seal")));
+        b.iter(|| black_box(sender.seal_padded(suite, &payload, 1_400).expect("seal")));
     });
     group.finish();
+}
+
+fn benches(c: &mut Criterion) {
+    for (id, label) in [
+        (0x0003u16, "tri-hybrid"),
+        (0x0004, "post-lattice"),
+        (0x0006, "post-lattice-dual"),
+    ] {
+        let Ok(suite) = SdkSuite::from_id(id) else {
+            continue;
+        };
+        bench_data_plane(c, &suite, label);
+    }
 }
 
 criterion_group! {

@@ -135,6 +135,8 @@ fn benches(c: &mut Criterion) {
         (0x0001u16, "x25519-sntrup761"),
         (0x0002, "x25519-mlkem768"),
         (0x0003, "tri-hybrid"),
+        (0x0004, "post-lattice"),
+        (0x0006, "post-lattice-dual"),
     ] {
         let Ok(suite) = SdkSuite::from_id(id) else {
             continue; // not compiled in
