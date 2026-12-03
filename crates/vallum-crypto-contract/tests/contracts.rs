@@ -42,6 +42,17 @@ fn suite_0x0003_tri_hybrid_is_default() {
 }
 
 #[test]
+fn suite_0x0004_post_lattice_hqc128() {
+    let suite = SdkSuite::from_id(0x0004).expect("suite 0x0004 available");
+    assert_eq!(suite.suite_id(), 0x0004);
+    assert_eq!(
+        suite.leg_kinds(),
+        &[LegKind::X25519, LegKind::NtruPrime761, LegKind::Hqc128]
+    );
+    run_contract(&suite);
+}
+
+#[test]
 fn unknown_suite_is_rejected() {
     assert!(
         SdkSuite::from_id(0x0100).is_err(),
