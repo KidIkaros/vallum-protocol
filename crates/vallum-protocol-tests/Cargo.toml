@@ -21,6 +21,9 @@ vallum-tunnel.workspace = true
 vallum-crypto.workspace = true
 vallum-crypto-sdk.workspace = true
 criterion = "0.8"
+# Bench-only: the experimental combiner-cost harness implements its candidate
+# constructions directly on the primitive. Never linked into any shipped binary.
+blake3 = "1.8"
 
 [[bench]]
 name = "handshake"
@@ -28,4 +31,8 @@ harness = false
 
 [[bench]]
 name = "dataplane"
+harness = false
+
+[[bench]]
+name = "combiner_exp"
 harness = false
