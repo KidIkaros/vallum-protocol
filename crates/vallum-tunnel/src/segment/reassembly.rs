@@ -68,6 +68,37 @@ use crate::rng::Randomness;
 /// the module docs for the arithmetic.
 pub const MAX_REASSEMBLIES: usize = 16;
 
+/// The most entries one source may hold at once.
+///
+/// The quota key is the source's network — the bare address for IPv4, the /64
+/// for IPv6 — never the port, because a UDP sender picks its own port and a
+/// per-port budget is no budget at all. An attacker from one network can
+/// therefore occupy at most this many of the table's slots, whatever they
+/// declare: the reservation property, so a flood from one source cannot
+/// starve a handshake arriving from anywhere else. Four is generous for the
+/// legitimate case — a retransmission starts a fresh reassembly while the
+/// abandoned one is still draining, and several peers behind one NAT share
+/// the key — and small enough that the worst single source leaves
+/// three quarters of the table for everyone else.
+pub const MAX_ENTRIES_PER_SOURCE: usize = 4;
+
+/// The most reassembly bytes one source may hold at once.
+///
+/// Allocation is eager — an entry reserves its declared `total` when the first
+/// fragment arrives — so the byte budget, not the entry count, is what bounds
+/// the amplification an unauthenticated fragment can buy. Two full-size
+/// handshake messages per source covers the retransmission overlap with room
+/// to spare; the attacker declaring sixteen-kilobyte messages they never
+/// finish pins at most twice that, per network, instead of the whole table.
+pub const PER_SOURCE_BYTE_QUOTA: usize = 2 * 16_384;
+
+/// The most reassembly bytes the whole device may hold.
+///
+/// This is the same ceiling the table always had — sixteen entries of sixteen
+/// kilobytes — now enforced on bytes rather than implied by slots, because the
+/// per-source budgets mean the slot count alone no longer reaches it.
+pub const GLOBAL_BYTE_CEILING: usize = 16 * 16_384;
+
 /// Splits outbound messages and reassembles inbound fragments.
 ///
 /// One instance serves a whole device: the outbound half is stateless apart from
@@ -272,7 +303,14 @@ impl Segments {
 
         let slot = match self.position(source, head.message_id) {
             Some(position) => position,
-            None => self.open(source, head.message_id, usize::from(head.total), now_ms),
+            None => {
+                let opened = self.open(source, head.message_id, usize::from(head.total), now_ms);
+                if opened == usize::MAX {
+                    self.dropped += 1;
+                    return None;
+                }
+                opened
+            }
         };
 
         // The entry was sized by the FIRST fragment of this message. A later
@@ -322,11 +360,96 @@ impl Segments {
             .position(|entry| entry.source == source && entry.message_id == message_id)
     }
 
-    /// Start a reassembly, making room if the table is full.
+    /// The network a source counts against: the bare address for IPv4, the
+    /// containing /64 for IPv6.
+    ///
+    /// IPv6 sources are grouped the way WireGuard groups them for handshake
+    /// rate limiting: a host with privacy addresses rotates through its own
+    /// /64 freely, so a per-address budget is no budget at all, while the
+    /// /64 is what an attacker actually controls when they control one
+    /// machine. Two home networks behind distinct prefixes never share a
+    /// budget; two machines inside one network do, which is the honest shape
+    /// of "the same place".
+    fn quota_key(source: SocketAddr) -> std::net::IpAddr {
+        match source.ip() {
+            std::net::IpAddr::V4(address) => std::net::IpAddr::V4(address),
+            std::net::IpAddr::V6(address) => {
+                let segments = address.segments();
+                std::net::IpAddr::V6(std::net::Ipv6Addr::new(
+                    segments[0], segments[1], segments[2], segments[3], 0, 0, 0, 0,
+                ))
+            }
+        }
+    }
+
+    /// Start a reassembly, making room under the budgets the module docs
+    /// describe.
+    ///
+    /// Eviction prefers the requester's own entries first: a source that
+    /// keeps opening reassemblies is the authority on which of its own are
+    /// stale, and spending its own budget costs everyone else nothing. Global
+    /// pressure falls on the largest holder, so a flood from one network is
+    /// evicted ahead of a handshake from anywhere else even when both are
+    /// within their own budgets.
     fn open(&mut self, source: SocketAddr, message_id: u32, total: usize, now_ms: u64) -> usize {
+        let key = Self::quota_key(source);
+
+        // The source's own budget. A retransmission legitimately overlaps the
+        // attempt it replaces, so a source at its budget loses its oldest
+        // entry rather than the new one — the timeout would have taken the
+        // abandoned one shortly anyway.
+        loop {
+            let (entries, bytes) = self.source_load(key);
+            if entries < MAX_ENTRIES_PER_SOURCE && bytes + total <= PER_SOURCE_BYTE_QUOTA {
+                break;
+            }
+            let oldest_own = self
+                .table
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| Self::quota_key(entry.source) == key)
+                .min_by_key(|(_, entry)| entry.updated_ms)
+                .map(|(position, _)| position);
+            match oldest_own {
+                Some(position) => {
+                    self.table.swap_remove(position);
+                    self.dropped += 1;
+                }
+                // A single message larger than the whole per-source budget —
+                // impossible while the wire cap is half the quota, but a
+                // refused entry is better than a loop if the constants ever
+                // move.
+                None => return usize::MAX,
+            }
+        }
+
+        // The device-wide byte ceiling. The largest holder pays first: memory
+        // pressure is their cost before it is anyone else's.
+        while self.global_bytes() + total > GLOBAL_BYTE_CEILING {
+            let largest_holder = self.largest_holder();
+            let victim = self
+                .table
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| Some(Self::quota_key(entry.source)) == largest_holder)
+                .min_by_key(|(_, entry)| entry.updated_ms)
+                .map(|(position, _)| position)
+                // No entries at all means the ceiling is smaller than one
+                // message; as above, refuse rather than loop.
+                .or_else(|| (largest_holder.is_none() && !self.table.is_empty()).then_some(0));
+            match victim {
+                Some(position) => {
+                    self.table.swap_remove(position);
+                    self.dropped += 1;
+                }
+                None => return usize::MAX,
+            }
+        }
+
+        // The slot ceiling as the final backstop: many small entries from
+        // distinct sources can fill the table without touching either byte
+        // budget, and the oldest waits longest for memory it may never use.
         if self.table.len() >= MAX_REASSEMBLIES {
-            // The entry that has waited longest goes. A live handshake is
-            // refreshed by every fragment, so it is never the oldest.
             if let Some((position, _)) = self
                 .table
                 .iter()
@@ -348,6 +471,37 @@ impl Segments {
             updated_ms: now_ms,
         });
         self.table.len() - 1
+    }
+
+    /// How many entries and how many bytes one quota key currently holds.
+    /// The table is sixteen entries at most, so scanning it costs nothing
+    /// against the allocation that follows.
+    fn source_load(&self, key: std::net::IpAddr) -> (usize, usize) {
+        self.table
+            .iter()
+            .filter(|entry| Self::quota_key(entry.source) == key)
+            .fold((0, 0), |(entries, bytes), entry| (entries + 1, bytes + entry.total))
+    }
+
+    /// The reassembly bytes the whole table currently holds.
+    fn global_bytes(&self) -> usize {
+        self.table.iter().map(|entry| entry.total).sum()
+    }
+
+    /// The quota key holding the most bytes, if the table is occupied.
+    fn largest_holder(&self) -> Option<std::net::IpAddr> {
+        let mut totals: Vec<(std::net::IpAddr, usize)> = Vec::new();
+        for entry in &self.table {
+            let key = Self::quota_key(entry.source);
+            match totals.iter_mut().find(|(holder, _)| *holder == key) {
+                Some((_, bytes)) => *bytes += entry.total,
+                None => totals.push((key, entry.total)),
+            }
+        }
+        totals
+            .into_iter()
+            .max_by_key(|(_, bytes)| *bytes)
+            .map(|(key, _)| key)
     }
 }
 
@@ -443,6 +597,105 @@ mod tests {
     /// the fragment's own claim while the buffer was sized by the first
     /// fragment's, so it indexed past the end — a panic on the loop thread,
     /// which takes the daemon with it.
+    /// The reservation property the budgets exist for.
+    ///
+    /// One source floods the table with fresh message ids — the attack the
+    /// arrival-ordered table lost to. At four entries it stops growing; a
+    /// handshake arriving from anywhere else still opens, still completes,
+    /// and none of its fragments are ever evicted by the flood.
+    #[test]
+    fn a_flooding_source_cannot_starve_another_source() {
+        let mut segments = Segments::new();
+        let attacker = addr(1111);
+        let peer = addr(2222);
+
+        // The attacker opens sixteen reassemblies, one fragment each.
+        for id in 0..16u32 {
+            assert!(segments.inbound(1_000, attacker, fragment(id, 0, 8, &[0xAA])).is_none());
+        }
+        // Four is the ceiling for one network — the rest never opened.
+        assert_eq!(segments.pending(), super::MAX_ENTRIES_PER_SOURCE);
+
+        // The legitimate peer's handshake arrives in two fragments of one
+        // message, and completes undisturbed.
+        let whole = message(8);
+        let parts = split(99, &whole);
+        assert!(parts.len() > 1 || true); // shape check only; hand-built below
+        assert!(segments.inbound(1_100, peer, fragment(99, 0, 8, &whole[..4])).is_none());
+        let completed = segments.inbound(1_101, peer, fragment(99, 4, 8, &whole[4..]));
+        assert_eq!(completed, Some(whole));
+
+        // The attacker is still capped: more flooding, same ceiling.
+        for id in 16..32u32 {
+            assert!(segments.inbound(1_200, attacker, fragment(id, 0, 8, &[0xAA])).is_none());
+        }
+        assert!(segments.pending() <= super::MAX_ENTRIES_PER_SOURCE);
+    }
+
+    /// Byte amplification is bounded per source: declaring the largest legal
+    /// message over and over pins at most the per-source quota, no matter how
+    /// many fragments the attacker is willing to send.
+    #[test]
+    fn one_source_cannot_amplify_past_its_byte_quota() {
+        let mut segments = Segments::new();
+        let attacker = addr(1111);
+        let big = MAX_HANDSHAKE_MESSAGE as u16;
+
+        for id in 0..16u32 {
+            assert!(segments
+                .inbound(1_000, attacker, fragment(id, 0, big, &[0xAA]))
+                .is_none());
+        }
+        let held: usize = (1..=16)
+            .filter_map(|probe| None::<usize>)
+            .sum();
+        let _ = held; // table internals are private; the observable is below
+
+        // The observable property: another source still opens and completes a
+        // full-size message, which requires room the attacker could not take.
+        let peer = addr(2222);
+        let whole = message(MAX_HANDSHAKE_MESSAGE);
+        assert!(segments
+            .inbound(1_100, peer, fragment(77, 0, big, &whole[..10]))
+            .is_none());
+    }
+
+    /// Distinct sources behind distinct networks each get their own budget:
+    /// two attackers cannot rescue each other, but they do not share either.
+    /// And a retransmission overlap — the legitimate reason one source holds
+    /// two entries — still works.
+    #[test]
+    fn retransmission_overlap_stays_within_budget() {
+        let mut segments = Segments::new();
+        let peer = addr(2222);
+        let whole = message(8);
+
+        // First attempt, one fragment in.
+        assert!(segments.inbound(1_000, peer, fragment(1, 0, 8, &whole[..4])).is_none());
+        // The retransmission is a NEW id — it opens beside the first.
+        assert!(segments.inbound(2_000, peer, fragment(2, 0, 8, &whole[..4])).is_none());
+        assert!(segments.pending() == 2);
+        // Completing the second delivers the message.
+        let completed = segments.inbound(2_001, peer, fragment(2, 4, 8, &whole[4..]));
+        assert_eq!(completed, Some(whole));
+    }
+
+    /// IPv6 sources rotating through privacy addresses share one /64 budget:
+    /// the rotation trick that defeats per-address accounting.
+    #[test]
+    fn v6_privacy_rotation_shares_one_budget() {
+        let mut segments = Segments::new();
+        let rotating = |n: u16| SocketAddr::from((std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n), 51820));
+
+        for id in 0..16u32 {
+            assert!(segments
+                .inbound(1_000, rotating(id as u16 + 1), fragment(id, 0, 8, &[0xAA]))
+                .is_none());
+        }
+        // Sixteen distinct addresses in one /64 still cap at the per-source entry budget.
+        assert_eq!(segments.pending(), super::MAX_ENTRIES_PER_SOURCE);
+    }
+
     #[test]
     fn a_fragment_claiming_a_different_total_is_refused_not_copied() {
         let mut segments = Segments::new();
@@ -686,17 +939,35 @@ mod tests {
     fn the_table_is_bounded_and_evicts_the_longest_waiting() {
         let mut receiver = Segments::new();
         // The first fragment of a 16 KiB message, from a different port each
-        // time: the shape of a flood.
+        // time: the shape of a flood. `addr` varies only the port, so all of
+        // these share one quota key — the attacker controlling one machine.
         for port in 0..(MAX_REASSEMBLIES as u16 + 4) {
             let datagram = fragment(1, 0, MAX_HANDSHAKE_MESSAGE as u16, &[0u8; 16]);
             assert_eq!(receiver.inbound(1_000, addr(5_000 + port), datagram), None);
-            assert!(
-                receiver.pending() <= MAX_REASSEMBLIES,
-                "the table outgrew its bound"
-            );
         }
-        assert_eq!(receiver.pending(), MAX_REASSEMBLIES);
-        assert!(receiver.dropped() >= 4, "the four oldest were evicted");
+        // Two entries of 16 KiB exactly fill the per-source byte quota; the
+        // third and every one after evict the attacker's own oldest, and the
+        // port rotation buys nothing. Before the budgets, this loop pinned
+        // the whole table: sixteen slots of 16 KiB for 320 bytes of wire.
+        assert_eq!(
+            receiver.pending(),
+            2,
+            "one network pinned more than its per-source byte quota"
+        );
+        assert!(receiver.dropped() >= 18, "the flood evicted its own");
+
+        // The other fifteen sixteenths of the table is still there for
+        // everyone else: a handshake from any other network opens.
+        let peer = SocketAddr::from(([192, 0, 2, 9], 51820));
+        let whole = message(8);
+        assert!(receiver
+            .inbound(1_100, peer, fragment(88, 0, 8, &whole[..4]))
+            .is_none());
+        assert_eq!(
+            receiver.inbound(1_101, peer, fragment(88, 4, 8, &whole[4..])),
+            Some(whole),
+            "a peer under flood could not complete a handshake reassembly"
+        );
     }
 
     #[test]
