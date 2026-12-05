@@ -454,6 +454,7 @@ impl<'a> Message<'a> {
         }
 
         let mut fields: Vec<(u16, &'a [u8])> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut pos = HEADER_LEN;
         while pos < buf.len() {
             // Bounded by `buf.len() <= MAX_HANDSHAKE_MESSAGE`, so `+ 4` cannot
@@ -472,7 +473,12 @@ impl<'a> Message<'a> {
                         "field {tag:#06x} claims {len} bytes, past the end of the message"
                     ))
                 })?;
-            if fields.iter().any(|(t, _)| *t == tag) {
+            // The duplicate check is a set, not a scan: the linear scan it
+            // replaced made parsing O(fields^2), and a 16 KiB datagram of
+            // empty fields cost the loop thread 5.7 ms — 175 pps of junk
+            // saturated it (redteam 2026-11-12). Insertion failing *is* the
+            // duplicate signal.
+            if !seen.insert(tag) {
                 return Err(HandshakeError::Wire(format!("duplicate tag {tag:#06x}")));
             }
             fields.push((tag, value));
