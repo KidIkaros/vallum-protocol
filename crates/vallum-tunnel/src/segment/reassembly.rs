@@ -80,6 +80,10 @@ pub struct Segments {
     reassembled: u64,
     /// The largest UDP payload this path carries, in bytes.
     budget: usize,
+    /// The most one datagram may ever be, whatever the family's slack
+    /// arithmetic would allow — the carrier's own transport ceiling when it
+    /// has one, [`MAX_OUTER_DATAGRAM`] when it does not.
+    ceiling: usize,
 }
 
 impl Default for Segments {
@@ -118,7 +122,30 @@ impl Segments {
             dropped: 0,
             reassembled: 0,
             budget,
+            ceiling: MAX_OUTER_DATAGRAM,
         }
+    }
+
+    /// The same segmenter with a hard ceiling on every datagram it produces,
+    /// regardless of the destination family's header slack.
+    ///
+    /// The slack arithmetic in [`Segments::budget_for`] exists because the
+    /// budget embeds the IPv6 worst-case header: an IPv4 path spends less, so
+    /// a v4 destination may fill the difference. That logic holds while the
+    /// binding constraint is the wire — but a carrier with its own transport
+    /// ceiling (QUIC refuses datagrams above its bootstrap floor rather than
+    /// fragmenting them) binds independently of the outer header family, and
+    /// handing the slack back overshoots the ceiling the transport then
+    /// enforces in silence.
+    ///
+    /// # Panics
+    ///
+    /// The same range check as [`Segments::with_budget`], on the budget.
+    #[must_use]
+    pub fn with_budget_and_ceiling(budget: usize, ceiling: usize) -> Self {
+        let mut segments = Self::with_budget(budget);
+        segments.ceiling = ceiling;
+        segments
     }
 
     /// The conservative budget this segmenter was built with.
@@ -160,7 +187,7 @@ impl Segments {
         } else {
             OUTER_HEADER_LEN_V6
         };
-        (self.budget + (OUTER_HEADER_LEN_V6 - header)).min(MAX_OUTER_DATAGRAM)
+        (self.budget + (OUTER_HEADER_LEN_V6 - header)).min(self.ceiling)
     }
 
     /// Fragments refused, and half-assembled messages abandoned.
