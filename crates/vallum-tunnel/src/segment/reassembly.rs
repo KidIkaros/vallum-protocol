@@ -376,7 +376,14 @@ impl Segments {
             std::net::IpAddr::V6(address) => {
                 let segments = address.segments();
                 std::net::IpAddr::V6(std::net::Ipv6Addr::new(
-                    segments[0], segments[1], segments[2], segments[3], 0, 0, 0, 0,
+                    segments[0],
+                    segments[1],
+                    segments[2],
+                    segments[3],
+                    0,
+                    0,
+                    0,
+                    0,
                 ))
             }
         }
@@ -480,7 +487,9 @@ impl Segments {
         self.table
             .iter()
             .filter(|entry| Self::quota_key(entry.source) == key)
-            .fold((0, 0), |(entries, bytes), entry| (entries + 1, bytes + entry.total))
+            .fold((0, 0), |(entries, bytes), entry| {
+                (entries + 1, bytes + entry.total)
+            })
     }
 
     /// The reassembly bytes the whole table currently holds.
@@ -611,7 +620,9 @@ mod tests {
 
         // The attacker opens sixteen reassemblies, one fragment each.
         for id in 0..16u32 {
-            assert!(segments.inbound(1_000, attacker, fragment(id, 0, 8, &[0xAA])).is_none());
+            assert!(segments
+                .inbound(1_000, attacker, fragment(id, 0, 8, &[0xAA]))
+                .is_none());
         }
         // Four is the ceiling for one network — the rest never opened.
         assert_eq!(segments.pending(), super::MAX_ENTRIES_PER_SOURCE);
@@ -621,13 +632,17 @@ mod tests {
         let whole = message(8);
         let parts = split(99, &whole);
         assert!(parts.len() > 1 || true); // shape check only; hand-built below
-        assert!(segments.inbound(1_100, peer, fragment(99, 0, 8, &whole[..4])).is_none());
+        assert!(segments
+            .inbound(1_100, peer, fragment(99, 0, 8, &whole[..4]))
+            .is_none());
         let completed = segments.inbound(1_101, peer, fragment(99, 4, 8, &whole[4..]));
         assert_eq!(completed, Some(whole));
 
         // The attacker is still capped: more flooding, same ceiling.
         for id in 16..32u32 {
-            assert!(segments.inbound(1_200, attacker, fragment(id, 0, 8, &[0xAA])).is_none());
+            assert!(segments
+                .inbound(1_200, attacker, fragment(id, 0, 8, &[0xAA]))
+                .is_none());
         }
         assert!(segments.pending() <= super::MAX_ENTRIES_PER_SOURCE);
     }
@@ -646,9 +661,7 @@ mod tests {
                 .inbound(1_000, attacker, fragment(id, 0, big, &[0xAA]))
                 .is_none());
         }
-        let held: usize = (1..=16)
-            .filter_map(|probe| None::<usize>)
-            .sum();
+        let held: usize = (1..=16).filter_map(|probe| None::<usize>).sum();
         let _ = held; // table internals are private; the observable is below
 
         // The observable property: another source still opens and completes a
@@ -671,9 +684,13 @@ mod tests {
         let whole = message(8);
 
         // First attempt, one fragment in.
-        assert!(segments.inbound(1_000, peer, fragment(1, 0, 8, &whole[..4])).is_none());
+        assert!(segments
+            .inbound(1_000, peer, fragment(1, 0, 8, &whole[..4]))
+            .is_none());
         // The retransmission is a NEW id — it opens beside the first.
-        assert!(segments.inbound(2_000, peer, fragment(2, 0, 8, &whole[..4])).is_none());
+        assert!(segments
+            .inbound(2_000, peer, fragment(2, 0, 8, &whole[..4]))
+            .is_none());
         assert!(segments.pending() == 2);
         // Completing the second delivers the message.
         let completed = segments.inbound(2_001, peer, fragment(2, 4, 8, &whole[4..]));
@@ -685,7 +702,12 @@ mod tests {
     #[test]
     fn v6_privacy_rotation_shares_one_budget() {
         let mut segments = Segments::new();
-        let rotating = |n: u16| SocketAddr::from((std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n), 51820));
+        let rotating = |n: u16| {
+            SocketAddr::from((
+                std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n),
+                51820,
+            ))
+        };
 
         for id in 0..16u32 {
             assert!(segments
