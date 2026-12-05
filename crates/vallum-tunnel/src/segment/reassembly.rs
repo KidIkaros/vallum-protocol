@@ -661,9 +661,6 @@ mod tests {
                 .inbound(1_000, attacker, fragment(id, 0, big, &[0xAA]))
                 .is_none());
         }
-        let held: usize = (1..=16).filter_map(|probe| None::<usize>).sum();
-        let _ = held; // table internals are private; the observable is below
-
         // The observable property: another source still opens and completes a
         // full-size message, which requires room the attacker could not take.
         let peer = addr(2222);
