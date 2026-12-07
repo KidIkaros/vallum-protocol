@@ -20,7 +20,7 @@ fn keys(tag: u8) -> SessionKeys {
 
 #[test]
 fn epoch_advances_monotonically() {
-    let suite = vallum_crypto_sdk::SdkSuite::tri_hybrid();
+    let suite = vallum_crypto_sdk::Suite::TriHybrid;
     let mut session = Session::establish(&suite, &keys(1), Role::Initiator).unwrap();
 
     assert_eq!(session.epoch(), 0);
@@ -43,7 +43,7 @@ fn epoch_advances_monotonically() {
 
 #[test]
 fn a_rapid_rekey_does_not_compound_retention() {
-    let suite = vallum_crypto_sdk::SdkSuite::tri_hybrid();
+    let suite = vallum_crypto_sdk::Suite::TriHybrid;
     let mut session = Session::establish(&suite, &keys(1), Role::Initiator).unwrap();
     session
         .advance(&suite, &keys(2), Role::Initiator, 0)
@@ -60,8 +60,8 @@ fn a_rapid_rekey_does_not_compound_retention() {
 #[test]
 fn a_different_suite_is_refused() {
     use vallum_crypto::CryptoSuite as _;
-    let tri = vallum_crypto_sdk::SdkSuite::tri_hybrid();
-    let single = vallum_crypto_sdk::SdkSuite::x25519_sntrup761();
+    let tri = vallum_crypto_sdk::Suite::TriHybrid;
+    let single = vallum_crypto_sdk::Suite::X25519Sntrup761;
     let mut session = Session::establish(&tri, &keys(1), Role::Initiator).unwrap();
 
     assert_eq!(
@@ -75,7 +75,7 @@ fn a_different_suite_is_refused() {
 
 #[test]
 fn expire_previous_is_time_bounded() {
-    let suite = vallum_crypto_sdk::SdkSuite::tri_hybrid();
+    let suite = vallum_crypto_sdk::Suite::TriHybrid;
     let mut session = Session::establish(&suite, &keys(1), Role::Initiator).unwrap();
     session
         .advance(&suite, &keys(2), Role::Initiator, 1_000)
@@ -91,7 +91,7 @@ fn expire_previous_is_time_bounded() {
 
 #[test]
 fn retire_previous_erases_immediately() {
-    let suite = vallum_crypto_sdk::SdkSuite::tri_hybrid();
+    let suite = vallum_crypto_sdk::Suite::TriHybrid;
     let mut session = Session::establish(&suite, &keys(1), Role::Initiator).unwrap();
     session
         .advance(&suite, &keys(2), Role::Initiator, 0)

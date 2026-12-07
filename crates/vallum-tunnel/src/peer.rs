@@ -62,10 +62,10 @@ impl fmt::Display for PeerId {
 /// ```rust
 /// use std::net::SocketAddr;
 /// use vallum_core::identity::StaticIdentity;
-/// use vallum_crypto_sdk::SdkSuite;
+/// use vallum_crypto_sdk::Suite;
 /// use vallum_tunnel::{PeerConfig, Prefix};
 ///
-/// let suite = SdkSuite::preferred();
+/// let suite = Suite::preferred();
 /// let peer_id = StaticIdentity::generate(&suite, &[9u8; 32]).unwrap().to_peer();
 /// let config = PeerConfig::new("laptop", peer_id)
 ///     .with_allowed_ips(["10.0.0.2/32".parse::<Prefix>().unwrap()])

@@ -68,11 +68,11 @@ pub fn open_ss_packet<S: CryptoSuite>(
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use vallum_crypto_sdk::SdkSuite;
+    use vallum_crypto_sdk::Suite;
 
     #[test]
     fn seal_and_open_round_trips_and_rejects_tampering() {
-        let suite = SdkSuite::tri_hybrid();
+        let suite = Suite::TriHybrid;
         let key = derive_ss_key(&suite, Some("test-psk-123"));
         let nonce = [7u8; SS_NONCE_LEN];
         let payload = b"\x01\x00\x00\x00vallum-handshake-bytes";

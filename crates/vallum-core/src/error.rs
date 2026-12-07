@@ -12,6 +12,7 @@ use vallum_crypto::{AeadError, KdfError, KemError, SigError, SuiteError};
 
 /// A handshake or wire-framing failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HandshakeError {
     /// Malformed or out-of-spec wire data.
     Wire(String),
@@ -222,6 +223,7 @@ impl From<AeadError> for HandshakeError {
 /// guess wrong. In particular a replay must **not** look like a forgery: the
 /// tag verified, the packet is simply one we have already accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DataError {
     /// The packet is not a well-formed data message.
     Wire(String),

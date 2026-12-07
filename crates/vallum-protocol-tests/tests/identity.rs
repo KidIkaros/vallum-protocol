@@ -25,7 +25,7 @@ use vallum_core::{
     StaticIdentity, Validity, RESP_TAG_SIZE,
 };
 use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TS: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -47,12 +47,12 @@ const VALIDITY: Validity = Validity {
 const NOW: u64 = 2_000;
 
 /// A KEM + hybrid-signature identity.
-fn identity(suite: &SdkSuite, seed: &[u8; 32]) -> StaticIdentity {
+fn identity(suite: &Suite, seed: &[u8; 32]) -> StaticIdentity {
     StaticIdentity::generate_with_signing(suite, seed).expect("identity")
 }
 
 /// A KEM-only identity (P1 semantics: no signature).
-fn kem_identity(suite: &SdkSuite, seed: &[u8; 32]) -> StaticIdentity {
+fn kem_identity(suite: &Suite, seed: &[u8; 32]) -> StaticIdentity {
     StaticIdentity::generate(suite, seed).expect("identity")
 }
 
@@ -117,7 +117,7 @@ fn flip_field_bit(bytes: &[u8], tag: u16, index: usize) -> Vec<u8> {
 /// after the tag. Without re-sealing, the mutation would be rejected by the tag
 /// first and the identity rule would go untested — a correct rejection, but the
 /// wrong one for what the test claims.
-fn retag(suite: &SdkSuite, key: &[u8; RESP_TAG_SIZE], bytes: &[u8]) -> Vec<u8> {
+fn retag(suite: &Suite, key: &[u8; RESP_TAG_SIZE], bytes: &[u8]) -> Vec<u8> {
     let message = Message::parse(bytes).expect("parse");
     let tag_value = resp_tag(suite, key, &message.resp_tag_input()).expect("tag");
     let mut builder = MessageBuilder::new(message.header());
@@ -163,7 +163,7 @@ fn keys_agree(a: &SessionKeys, b: &SessionKeys) {
 }
 
 fn full(
-    suite: &SdkSuite,
+    suite: &Suite,
     initiator: &StaticIdentity,
     responder: &StaticIdentity,
     init_seed: [u8; 32],
@@ -194,7 +194,7 @@ fn full(
 
 #[test]
 fn signed_peers_complete_and_the_signatures_cover_the_transcript() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
     let run = full(&suite, &initiator, &responder, [0xA1u8; 32], [0xB1u8; 32]);
@@ -245,7 +245,7 @@ fn signed_peers_complete_and_the_signatures_cover_the_transcript() {
 
 #[test]
 fn unsigned_peers_still_complete_with_no_signature_fields() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = kem_identity(&suite, &[0x31u8; 32]);
     let responder = kem_identity(&suite, &[0x32u8; 32]);
     let run = full(&suite, &initiator, &responder, [0xC1u8; 32], [0xD1u8; 32]);
@@ -259,7 +259,7 @@ fn unsigned_peers_still_complete_with_no_signature_fields() {
 
 #[test]
 fn a_signature_adds_exactly_one_field_per_message() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
 
     let plain_i = kem_identity(&suite, &[0x41u8; 32]);
     let plain_r = kem_identity(&suite, &[0x42u8; 32]);
@@ -300,7 +300,7 @@ fn a_signature_adds_exactly_one_field_per_message() {
 
 #[test]
 fn a_stripped_responder_signature_is_rejected() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -335,7 +335,7 @@ fn a_stripped_responder_signature_is_rejected() {
 
 #[test]
 fn a_stripped_initiator_signature_is_rejected() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -368,7 +368,7 @@ fn a_stripped_initiator_signature_is_rejected() {
 
 #[test]
 fn a_forged_responder_signature_is_rejected() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -412,7 +412,7 @@ fn a_forged_responder_signature_is_rejected() {
 /// session cannot be made to spend two decapsulations on a mutated message.
 #[test]
 fn a_mutated_signature_fails_the_admission_tag() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -446,7 +446,7 @@ fn a_mutated_signature_fails_the_admission_tag() {
 
 #[test]
 fn an_unexpected_signature_is_rejected_in_both_directions() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -504,7 +504,7 @@ fn an_unexpected_signature_is_rejected_in_both_directions() {
 
 #[test]
 fn a_signature_is_bound_to_its_role() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -539,7 +539,7 @@ fn a_signature_is_bound_to_its_role() {
 
 #[test]
 fn a_signature_does_not_replay_across_sessions() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let initiator = identity(&suite, &[0x11u8; 32]);
     let responder = identity(&suite, &[0x22u8; 32]);
 
@@ -611,7 +611,7 @@ fn a_signature_does_not_replay_across_sessions() {
 
 #[test]
 fn a_document_is_only_valid_inside_its_window() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let ca = identity(&suite, &[0x81u8; 32]);
     let subject = identity(&suite, &[0x82u8; 32]);
     let ca_pk = ca.signing_public().unwrap();
@@ -647,7 +647,7 @@ fn a_document_is_only_valid_inside_its_window() {
 
 #[test]
 fn a_document_without_a_window_is_refused() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let id = identity(&suite, &[0x83u8; 32]);
     let doc = IdentityDocument::self_sign(&suite, &id, b"nowindow", VALIDITY).unwrap();
     let bytes = doc.encode(suite.suite_id()).unwrap();
@@ -666,7 +666,7 @@ fn a_document_without_a_window_is_refused() {
 
 #[test]
 fn a_tampered_window_breaks_the_signature() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let id = identity(&suite, &[0x84u8; 32]);
     let doc = IdentityDocument::self_sign(&suite, &id, b"window", VALIDITY).unwrap();
     let bytes = doc.encode(suite.suite_id()).unwrap();
@@ -681,7 +681,7 @@ fn a_tampered_window_breaks_the_signature() {
 
 #[test]
 fn an_identity_document_configures_a_peer_end_to_end() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let ca = identity(&suite, &[0x71u8; 32]);
     let initiator = identity(&suite, &[0x72u8; 32]);
     let responder = identity(&suite, &[0x73u8; 32]);

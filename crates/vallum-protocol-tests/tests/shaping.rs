@@ -30,7 +30,7 @@ use vallum_core::{
     UNLIMITED,
 };
 use vallum_crypto::SharedSecret;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const OWN: u32 = 0x1111_1111;
 const PEER: u32 = 0x2222_2222;
@@ -92,8 +92,8 @@ fn payload(len: usize) -> Vec<u8> {
 ///
 /// Returns `(suite, a_send, a_recv, b_send, b_recv)`; `a`'s packets are
 /// addressed to `b` and vice versa.
-fn link() -> (SdkSuite, Sender, Receiver, Sender, Receiver) {
-    let suite = SdkSuite::tri_hybrid();
+fn link() -> (Suite, Sender, Receiver, Sender, Receiver) {
+    let suite = Suite::TriHybrid;
     let root = SharedSecret::new([0x11; 32]);
     let transcript = [0x22u8; 32];
 
@@ -163,7 +163,7 @@ impl fmt::Display for Report {
 
 /// Seal `count` padding packets of `size` bytes and record them.
 fn inject_padding(
-    suite: &SdkSuite,
+    suite: &Suite,
     sender: &mut Sender,
     shaper: &mut Shaper,
     draws: &mut Draws,
@@ -188,7 +188,7 @@ fn inject_padding(
 /// A block delays traffic; it never drops it. So the packets sealed here are the
 /// same payloads, at the same targets, as they would have been — just late.
 fn release_held(
-    suite: &SdkSuite,
+    suite: &Suite,
     sender: &mut Sender,
     report: &mut Report,
     waiting: &mut Vec<(u64, usize, usize)>,

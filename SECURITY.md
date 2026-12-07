@@ -22,10 +22,10 @@ In scope for fixes here:
 
 - Wire TLV parsing, size limits, and state-machine invariants (`vallum-core`).
 - Key schedule, MEX randomness binding, identity verification, epoch negotiation, and committing AEAD framing (`vallum-core`, `vallum-crypto`).
-- Replay window, cookie anti-flood admission, sans-IO peer table / cryptokey routing, segmentation, and carrier obfuscation (`vallum-tunnel`, `vallum-protocol`).
+- Replay window, cookie anti-flood admission, sans-IO peer table / cryptokey routing (`vallum-tunnel`), segmentation and carrier obfuscation (`vallum-carrier`), and facade adapters (`vallum-protocol`).
 
 Out of scope for a fix in this repository (though still report to us so we can document advisories and bump pins):
 
 - Implementation bugs inside upstream cryptographic primitives (`origin-crypto-sdk`) — coordinate reports both here and upstream.
-- Vulnerabilities requiring the endpoint's static secret key or host OS RNG compromise (when the `os-rng` adapter cannot obtain OS entropy, `OsRng` aborts the process fail-closed).
+- Vulnerabilities requiring the endpoint's static secret key or host OS RNG compromise (high-level OS helpers surface `Error::Entropy`; the infallible `Randomness` trait adapter `OsRng::fill` panics rather than exposing predictable zeroed keys).
 - Documented protocol non-claims in [`docs/proof/adversary.md`](docs/proof/adversary.md) (such as Noise-IK identity hiding and single-packet 1-RTT handshakes).

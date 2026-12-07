@@ -12,7 +12,7 @@
 #![allow(clippy::expect_used)]
 
 use vallum_crypto::{CryptoSuite, SignPublicKey};
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const SEED: [u8; 32] = [0x5Au8; 32];
 const MSG: &[u8] = b"vallum/identity/resp/v1";
@@ -23,7 +23,7 @@ fn falcon_len(sig: &[u8]) -> usize {
 
 #[test]
 fn both_halves_must_verify() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let (pk, sk) = suite.sign_keygen(&SEED).expect("sign_keygen");
     let sig = suite.sign(&sk, MSG).expect("sign");
 
@@ -75,9 +75,38 @@ fn the_same_seed_yields_the_same_identity_on_every_suite() {
     // The signing identity is the peer's *name*, not a property of the KEM legs,
     // so every suite in this adapter derives the same hybrid signing key from a
     // seed. (The KEM halves differ; see the contract tests.)
-    let a = SdkSuite::tri_hybrid().sign_keygen(&SEED).expect("tri");
-    let b = SdkSuite::x25519_sntrup761()
+    let a = Suite::TriHybrid.sign_keygen(&SEED).expect("tri");
+    let b = Suite::X25519Sntrup761
         .sign_keygen(&SEED)
         .expect("weaker suite");
     assert_eq!(a.0.as_bytes(), b.0.as_bytes());
+}
+
+#[cfg(feature = "hqc")]
+#[test]
+fn suite_0x0007_ed448_falcon1024_both_halves_must_verify() {
+    let suite = Suite::PostLatticeDecaf448Dual;
+    let (pk, sk) = suite.sign_keygen(&SEED).expect("sign_keygen");
+    let sig = suite.sign(&sk, MSG).expect("sign");
+
+    assert!(suite.verify(&pk, MSG, &sig), "valid 0x0007 sig rejected");
+
+    let flen = falcon_len(&sig);
+    assert_eq!(4 + flen + 114, sig.len(), "unexpected 0x0007 wire layout");
+
+    // Break Falcon half alone.
+    let mut falcon_broken = sig.clone();
+    falcon_broken[4 + flen / 2] ^= 0x80;
+    assert!(!suite.verify(&pk, MSG, &falcon_broken));
+
+    // Break Ed448 half alone.
+    let mut ed448_broken = sig.clone();
+    let last = ed448_broken.len() - 1;
+    ed448_broken[last] ^= 0x80;
+    assert!(!suite.verify(&pk, MSG, &ed448_broken));
+
+    // Ed448 public key mismatch (57-byte prefix).
+    let mut wrong_pk = pk.as_bytes().to_vec();
+    wrong_pk[0] ^= 1;
+    assert!(!suite.verify(&SignPublicKey::new(wrong_pk), MSG, &sig));
 }

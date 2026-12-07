@@ -17,11 +17,11 @@ use vallum_crypto::{
     KEM_ENCAPS_RANDOMNESS,
 };
 use vallum_crypto_contract::{assert_tri_hybrid_legs, run_contract};
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 #[test]
 fn suite_0x0001_x25519_sntrup761() {
-    let suite = SdkSuite::x25519_sntrup761();
+    let suite = Suite::X25519Sntrup761;
     assert_eq!(suite.suite_id(), 0x0001);
     assert_eq!(suite.leg_kinds(), &[LegKind::X25519, LegKind::NtruPrime761]);
     run_contract(&suite);
@@ -29,21 +29,21 @@ fn suite_0x0001_x25519_sntrup761() {
 
 #[test]
 fn suite_0x0002_x25519_ml_kem_768() {
-    let suite = SdkSuite::from_id(0x0002).expect("suite 0x0002 available");
+    let suite = Suite::from_id(0x0002).expect("suite 0x0002 available");
     assert_eq!(suite.leg_kinds(), &[LegKind::X25519, LegKind::MlKem768]);
     run_contract(&suite);
 }
 
 #[test]
 fn suite_0x0003_tri_hybrid_legacy_floor() {
-    let suite = SdkSuite::from_id(0x0003).expect("suite 0x0003 available");
+    let suite = Suite::from_id(0x0003).expect("suite 0x0003 available");
     assert_tri_hybrid_legs(&suite);
     run_contract(&suite);
 }
 
 #[test]
 fn suite_0x0004_post_lattice_hqc128() {
-    let suite = SdkSuite::from_id(0x0004).expect("suite 0x0004 available");
+    let suite = Suite::from_id(0x0004).expect("suite 0x0004 available");
     assert_eq!(suite.suite_id(), 0x0004);
     assert_eq!(
         suite.leg_kinds(),
@@ -54,7 +54,7 @@ fn suite_0x0004_post_lattice_hqc128() {
 
 #[test]
 fn suite_0x0006_post_lattice_dual_kdf() {
-    let suite = SdkSuite::from_id(0x0006).expect("suite 0x0006 available");
+    let suite = Suite::from_id(0x0006).expect("suite 0x0006 available");
     assert_eq!(suite.suite_id(), 0x0006);
     assert_eq!(
         suite.leg_kinds(),
@@ -64,9 +64,20 @@ fn suite_0x0006_post_lattice_dual_kdf() {
 }
 
 #[test]
+fn suite_0x0007_post_lattice_decaf448_dual() {
+    let suite = Suite::from_id(0x0007).expect("suite 0x0007 available");
+    assert_eq!(suite.suite_id(), 0x0007);
+    assert_eq!(
+        suite.leg_kinds(),
+        &[LegKind::Decaf448, LegKind::NtruPrime761, LegKind::Hqc128]
+    );
+    run_contract(&suite);
+}
+
+#[test]
 fn suite_0x0006_combiner_differs_from_0x0004_single_kdf() {
-    let sha3_only = SdkSuite::from_id(0x0004).expect("suite 0x0004 available");
-    let dual = SdkSuite::from_id(0x0006).expect("suite 0x0006 available");
+    let sha3_only = Suite::from_id(0x0004).expect("suite 0x0004 available");
+    let dual = Suite::from_id(0x0006).expect("suite 0x0006 available");
     let legs = [
         SharedSecret::new([0x11; 32]),
         SharedSecret::new([0x22; 32]),
@@ -82,11 +93,8 @@ fn suite_0x0006_combiner_differs_from_0x0004_single_kdf() {
 
 #[test]
 fn unknown_suite_is_rejected() {
-    assert!(
-        SdkSuite::from_id(0x0100).is_err(),
-        "reserved range accepted"
-    );
-    assert!(SdkSuite::from_id(0xFFFF).is_err(), "bogus suite accepted");
+    assert!(Suite::from_id(0x0100).is_err(), "reserved range accepted");
+    assert!(Suite::from_id(0xFFFF).is_err(), "bogus suite accepted");
 }
 
 /// A second `CryptoSuite` adapter that simply delegates. If the contract only
@@ -174,6 +182,6 @@ impl<S: CryptoSuite> CryptoSuite for SwapSuite<S> {
 
 #[test]
 fn adapter_swap_passes_contract() {
-    let suite = SwapSuite(SdkSuite::from_id(0x0003).expect("suite 0x0003 available"));
+    let suite = SwapSuite(Suite::from_id(0x0003).expect("suite 0x0003 available"));
     run_contract(&suite);
 }

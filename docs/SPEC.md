@@ -1,6 +1,6 @@
 # Vallum Protocol Specification (`v1` Wire Format)
 
-Vallum is a three-message, post-quantum hybrid authenticated key exchange (AKE) and committing AEAD layer-3 tunnel protocol. This document summarizes the frozen `v1` wire specification implemented across [`vallum-core`](../crates/vallum-core) and [`vallum-tunnel`](../crates/vallum-tunnel).
+Vallum is a three-message, post-quantum hybrid authenticated key exchange (AKE) and committing AEAD layer-3 tunnel protocol. This document summarizes the frozen `v1` wire specification implemented across [`vallum-core`](../crates/vallum-core), [`vallum-tunnel`](../crates/vallum-tunnel), and [`vallum-carrier`](../crates/vallum-carrier).
 
 For mathematical security reductions, proof obligations, and Tamarin models, see [`docs/proof/`](proof/).
 
@@ -17,6 +17,7 @@ Every handshake message header binds a 16-bit suite identifier into the transcri
 | `0x0003` | `x25519-sntrup761-mlkem768` | X25519 + sntrup761 + ML-KEM-768 | HKDF-SHA3-256 | Ed25519 + Falcon-1024 | ChaCha20-BLAKE3 |
 | `0x0004` | `x25519-sntrup761-hqc128` | X25519 + sntrup761 + HQC-128 | HKDF-SHA3-256 | Ed25519 + Falcon-1024 | ChaCha20-BLAKE3 |
 | `0x0006` | `x25519-sntrup761-hqc128-dual` (**default**) | X25519 + sntrup761 + HQC-128 | Dual-KDF (HKDF-SHA3-512 ⊕ HKDF-BLAKE3) | Ed25519 + Falcon-1024 | ChaCha20-BLAKE3 |
+| `0x0007` | `decaf448-sntrup761-hqc128-dual` (opt-in) | decaf448 + sntrup761 + HQC-128 | Dual-KDF (HKDF-SHA3-512 ⊕ HKDF-BLAKE3) | Ed448 + Falcon-1024 | ChaCha20-BLAKE3 |
 
 Suite `0x0005` is intentionally retired and invalid.
 
@@ -42,7 +43,7 @@ Suite `0x0005` is intentionally retired and invalid.
 
 ### 2.2 Segmentation Envelope (`01 07`, UDP MTU Protection)
 
-Large PQ handshake payloads (e.g. ~4.6 KiB tri-hybrid `InitHello`) exceed standard IP MTUs and would be dropped by NATs if fragmented at L3. `vallum_tunnel::segment` splits oversized messages into UDP-safe fragments prefixed with:
+Large PQ handshake payloads (e.g. ~4.6 KiB tri-hybrid `InitHello`) exceed standard IP MTUs and would be dropped by NATs if fragmented at L3. `vallum_carrier::segment` splits oversized messages into UDP-safe fragments prefixed with:
 
 ```text
 version (1B = 0x01) || type (1B = 0x07) || message_id (4B BE) || offset (2B BE) || total (2B BE) || payload
@@ -80,7 +81,7 @@ InitConf   ── CONFIRMATION (conf_i), [IDENTITY_SIG],
    - `conf_r = KDF(KEY, TR, "vallum/confirm/resp/v1")`
    - `TR2 = H("vallum/tr/conf", suite_id ‖ TR ‖ conf_r)`
    - `conf_i = KDF(KEY, TR2, "vallum/confirm/init/v1")`
-4. **Fail-Closed Hybrid Signatures:** When a peer is configured with a `SignPublicKey`, both `Ed25519` and `Falcon-1024` signatures over `(domain, TR)` **must** verify (`docs/proof/hybrid-identity.md`). Signature expectation is strictly local configuration and never negotiated on the wire.
+4. **Fail-Closed Hybrid Signatures:** When a peer is configured with a `SignPublicKey`, both classical and `Falcon-1024` signatures over `(domain, TR)` **must** verify (`docs/proof/hybrid-identity.md`): `Ed25519 + Falcon-1024` for suites `0x0001`–`0x0006`, and `Ed448 + Falcon-1024` for Suite `0x0007` (`ADR-0061`). Signature expectation is strictly local configuration and never negotiated on the wire.
 5. **Epoch Ratchet:** Forward-secure epochs advance only via fresh 3-message handshakes (`ADR-0019`), never symmetric chaining (`docs/proof/ratchet-pcs.md`). Superseded epochs remain receive-only briefly for in-flight packets and are then zeroized.
 
 ---
@@ -91,6 +92,28 @@ InitConf   ── CONFIRMATION (conf_i), [IDENTITY_SIG],
 - **Anti-Replay:** 2048-bit sliding-window counter check executed *strictly after* AEAD verification (`docs/proof/committing-aead-multikey.md`).
 - **In-band Padding:** Pre-image inside ciphertext carries `u16 BE payload_len ‖ payload ‖ zero_pad`, allowing constant-size or probabilistic `Shaper` state machines without leaking packet lengths (`docs/proof/traffic-shaping.md`).
 - **Carrier Framing (`vallum_protocol::carrier`):**
-  - `stream`: 2-byte length prefix (`MAX_FRAME = 32 KiB`) and optional HTTP/1.1 `Upgrade: vallum` prelude (`ADR-0026`).
+  - `stream`: 2-byte length prefix (`MAX_FRAME = 32 KiB`) and optional HTTP/1.1 `Upgrade: vallum` prelude (`ADR-0026`), wrapped for async I/O by `vallum-tokio`'s `VallumStream`.
   - `lwo`: Lightweight Wire Obfuscation v2 (zero-overhead UDP header XOR masking + handshake length jitter).
   - `ss`: Shadowsocks-style `[24B nonce || ChaCha20-BLAKE3 AEAD(tag="vallum-ss-v1")]` datagram wrapper (`ADR-0057`).
+
+---
+
+## 5. Pasteable Public Identity Format & Frozen Test Vectors
+
+### 5.1 Public Identity Line (`vallum1:`)
+
+Operators and out-of-band provisioning flows exchange peer public keys via a single colon-delimited UTF-8 line implemented in `vallum-core` (`PeerIdentity::to_public_line` / `PeerIdentity::from_public_line`):
+
+```text
+vallum1:<4-hex-suite-id>:<kem-public-hex>:<signing-public-hex | ->
+```
+
+- `vallum1`: fixed format tag ([`PUBLIC_LINE_TAG`](../crates/vallum-core/src/identity.rs)).
+- `<4-hex-suite-id>`: lowercase zero-padded 16-bit suite identifier (`0001`, `0002`, `0003`, `0004`, `0006`, `0007`).
+- `<kem-public-hex>`: non-empty hex-encoded static KEM public key.
+- `<signing-public-hex | ->`: non-empty hex-encoded hybrid signing public key when signatures are required (P3), or literal `-` for KEM-only (P1).
+- Decoders strip all Unicode whitespace before splitting on `:` so terminal/TOML line-wrapping round-trips losslessly.
+
+### 5.2 Known Answer Tests (KAT)
+
+Deterministic cross-suite test vectors covering `vallum1:` public lines, all three handshake messages (`InitHello`, `RespHello`, `InitConf`), transcript hashes, session keys, confirmation tags, and first encrypted `Data` packets for suites `0x0001`–`0x0004`, `0x0006`, and `0x0007` are frozen in [`docs/vectors/v1.json`](vectors/v1.json) and verified continuously by [`crates/vallum-protocol-tests/tests/vectors.rs`](../crates/vallum-protocol-tests/tests/vectors.rs).

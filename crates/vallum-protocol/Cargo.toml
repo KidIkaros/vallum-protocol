@@ -15,19 +15,32 @@ categories = ["cryptography", "network-programming"]
 workspace = true
 
 [features]
-default = ["sdk", "hqc", "ml-kem", "os-rng"]
-# Enables the built-in Origin Crypto SDK suites (`Suite`).
-sdk = ["dep:vallum-crypto-sdk"]
-# Enables HQC-128 post-lattice hybrid suites (0x0004, 0x0006).
-hqc = ["sdk", "vallum-crypto-sdk/hqc"]
+default = ["origin-crypto", "hqc", "ml-kem", "os-rng", "tunnel"]
+# Enables the built-in `origin-crypto-sdk` adapter (`Suite`).
+origin-crypto = ["dep:vallum-crypto-sdk"]
+# Enables HQC-128 post-lattice hybrid suites (0x0004, 0x0006, 0x0007).
+hqc = ["origin-crypto", "vallum-crypto-sdk/hqc"]
 # Enables ML-KEM-768 suites (0x0002, 0x0003).
-ml-kem = ["sdk", "vallum-crypto-sdk/ml-kem"]
-# Enables `OsRng` and convenience `Identity::generate` / `Tunnel` APIs.
+ml-kem = ["origin-crypto", "vallum-crypto-sdk/ml-kem"]
+# Enables `OsRng`, `identity::generate*`, `Initiator::start`, and `Responder::accept`.
 os-rng = ["dep:getrandom"]
+# Enables the Layer-3 cryptokey-routed `Device`, `Prefix`, `AllowedIps`, and `HostRuntime`.
+tunnel = ["dep:vallum-tunnel"]
+# Enables carrier framing and obfuscation codecs (`segment`, `stream`, `lwo`, `ss`).
+carrier = ["dep:vallum-carrier"]
 
 [dependencies]
 vallum-crypto.workspace = true
 vallum-core.workspace = true
-vallum-tunnel.workspace = true
+vallum-tunnel = { path = "../vallum-tunnel", optional = true }
+vallum-carrier = { path = "../vallum-carrier", optional = true }
 vallum-crypto-sdk = { path = "../vallum-crypto-sdk", optional = true, default-features = false }
 getrandom = { workspace = true, optional = true }
+
+[[example]]
+name = "handshake_channel"
+required-features = ["origin-crypto", "os-rng"]
+
+[[example]]
+name = "in_memory_tunnel"
+required-features = ["origin-crypto", "os-rng", "tunnel"]

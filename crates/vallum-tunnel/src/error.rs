@@ -15,6 +15,7 @@ use crate::routing::Prefix;
 
 /// A configuration that cannot be honoured.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConfigError {
     /// Two peers claim overlapping addresses.
     ///

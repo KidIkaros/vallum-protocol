@@ -603,9 +603,9 @@ mod tests {
     fn authentic_handshake_filter_validates_tlv_tags_receiver_index_and_mac1() {
         use vallum_core::cookie::sign_with_cookies;
         use vallum_core::wire::{MessageBuilder, MessageHeader};
-        use vallum_crypto_sdk::SdkSuite;
+        use vallum_crypto_sdk::Suite;
 
-        let suite = SdkSuite::x25519_sntrup761();
+        let suite = Suite::X25519Sntrup761;
         let responder_pk = b"responder-static-public-key-bytes";
 
         // 1. Build a TLV-valid InitHello with valid MAC1.

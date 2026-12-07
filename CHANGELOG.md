@@ -4,22 +4,27 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-07
 
 ### Added
 
-- Top-level `vallum-protocol` facade crate providing:
-  - `Suite` cipher-suite selector (`0x0006` `PostLatticeDual` preferred default, plus `0x0004`, `0x0003`, `0x0002`, and `0x0001`).
-  - `Identity` lifecycle helpers (`generate`, `generate_with_signing`, `from_seed`, `from_seed_with_signing`).
-  - `Initiator`, `Responder`, `HandshakeOptions`, and `Channel` for 1-to-1 post-quantum AKE and committing AEAD messaging.
-  - `Tunnel`, `TunnelBuilder`, `SystemClock`, and fail-closed `OsRng` for Layer-3 cryptokey-routed tunnels without boilerplate.
-  - Explicit `low_level` module exposing the trait-isolated `vallum_crypto`, `vallum_crypto_sdk`, `vallum_core`, and sans-IO `vallum_tunnel` crates.
-  - Runnable examples (`handshake_channel`, `in_memory_tunnel`) and facade integration tests.
-- Complete standalone repository documentation: `README.md`, `LICENSE` (Apache-2.0), `SECURITY.md`, `docs/SPEC.md`, protocol proof notes (`docs/proof/`), Tamarin models (`docs/proof/tamarin/`), and protocol ADRs (`docs/adr/`).
-- CI workflow (`.github/workflows/ci.yml`) and verification script (`scripts/verify.sh`) covering `fmt`, `clippy -D warnings`, workspace tests, doc tests, strict `cargo doc`, feature-flag matrix, and examples.
+- Top-level **`vallum-protocol`** facade crate providing:
+  - Canonical `Suite` cipher-suite selector (`0x0006` `PostLatticeDual` preferred default, opt-in `0x0007` `PostLatticeDecaf448Dual` with `decaf448 + Ed448 + Falcon-1024`, plus `0x0004`, `0x0003`, `0x0002`, and `0x0001`).
+  - `StaticIdentity`, `PeerIdentity`, `SigningIdentity`, `IdentityDocument`, `Validity`, OS identity constructors (`identity::generate`, `identity::generate_with_signing`), and canonical `vallum1:` public-line codecs (`to_public_line`, `PeerIdentity::from_public_line`, `PublicLineError`, `PUBLIC_LINE_TAG`).
+  - `HandshakeConfig`, `DeterministicInit`, `DeterministicAccept`, `Initiator`, `Responder` (`identify` + single-pass `accept_identified` / `accept_identified_deterministic`), and `Session`-backed `Channel` with epoch rekeying (`rekey_config`, `finish_rekey`, `expire_previous`, `retire_previous`) and `NonZeroU32` indices.
+  - `HostRuntime`, `SystemClock` (`try_wall_now`, `try_now`), and fallible `OsRng` returning structured `Error::Clock` / `Error::Entropy` rather than aborting or emitting sentinel timestamps.
+  - Machine-readable `Error::code()`, semantic predicates (`is_replay`, `is_rekey_required`, `is_auth_failure`, `is_retryable`, `is_config_error`), and `#[non_exhaustive]` hardening across public enums and config structs.
+  - Explicit `sans_io` module exposing the trait-isolated `crypto`, `core`, optional `sdk`, optional `tunnel`, and optional `carrier` crates.
+  - Runnable examples (`handshake_channel`, `in_memory_tunnel`) and comprehensive facade tests (`tests/facade.rs`).
+- Separate **`vallum-carrier`** crate (`segment`, `stream`, `lwo`, `ss`) decoupled from Layer-3 cryptokey routing (`vallum-tunnel`).
+- Separate **`vallum-tokio`** workspace crate (`VallumStream`, `PendingAccept`, `StreamError`, `MAX_STREAM_CHUNK`) wrapping `Channel` and `vallum_protocol::carrier::stream` for async framed messages and `AsyncRead`/`AsyncWrite` without leaking `tokio` into `vallum-protocol`, plus a runnable Post-RSA SSH bastion & suite benchmark example (`examples/bastion.rs`).
+- Frozen cross-suite JSON Known Answer Tests ([`docs/vectors/v1.json`](docs/vectors/v1.json) verified by `vallum-protocol-tests/tests/vectors.rs`) and `proptest` suites for TLV wire parsing, `vallum1:` public lines, and carrier codecs.
+- Complete standalone repository documentation: `README.md`, `LICENSE` (Apache-2.0), `SECURITY.md`, `AUDIT_SCOPE.md`, `CONTEXT.md`, `docs/SPEC.md`, protocol proof notes (`docs/proof/`), Tamarin models (`docs/proof/tamarin/`), and protocol ADRs (`docs/adr/`).
+- CI workflow (`.github/workflows/ci.yml`) and verification script (`scripts/verify.sh`) covering `fmt`, `clippy -D warnings`, workspace tests, doc tests, strict `cargo doc`, feature-flag matrix (including `--no-default-features` for `vallum-crypto-sdk`, `vallum-protocol`, and `vallum-tokio`), and examples.
 
 ### Changed
 
-- Extracted core protocol crates (`vallum-crypto`, `vallum-crypto-sdk`, `vallum-crypto-contract`, `vallum-core`, `vallum-tunnel`, `vallum-protocol-tests`) from the Vallum VPN monorepo into this independent repository per ADR-0059.
-- Upgraded workspace `[lints.rust]` to `#![forbid(unsafe_code)]` and `broken_intra_doc_links = "deny"`.
-- Fixed broken intra-doc links across `vallum-core` and `vallum-tunnel` and replaced stubbed doctests with runnable examples.
+- Extracted core protocol crates (`vallum-crypto`, `vallum-crypto-sdk`, `vallum-crypto-contract`, `vallum-core`, `vallum-tunnel`, `vallum-carrier`, `vallum-protocol-tests`) from the Vallum VPN monorepo into this independent repository per [ADR-0059](docs/adr/0059-vallum-is-the-protocol-the-vpn-is-a-product.md) and [ADR-0060](docs/adr/0060-canonical-protocol-boundary-and-carrier-split.md).
+- Moved `Randomness` into `vallum-crypto` and `Prefix` + `ipnet` out of `vallum-core` into `vallum-tunnel`, leaving `vallum-core` dependent solely on `vallum-crypto`.
+- Upgraded workspace `[lints.rust]` to `#![forbid(unsafe_code)]`, `missing_debug_implementations = "warn"`, and `broken_intra_doc_links = "deny"`.
+- Cached `decaf448` public key inside `vallum-crypto-sdk`'s opaque `KemSecretKey` to eliminate redundant `scalar * G` basepoint multiplications in `kem_decaps` while keeping wire bytes unchanged.

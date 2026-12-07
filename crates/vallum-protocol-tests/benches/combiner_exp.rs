@@ -14,7 +14,7 @@
 //!   experimentation);
 //! - the constructions live only in this bench crate, which never links into
 //!   a shipped binary;
-//! - `parse_suite`, `SdkSuite::from_id`, keygen, and every production path
+//! - `parse_suite`, `Suite::from_id`, keygen, and every production path
 //!   are untouched, so the ADR-0054 freeze surface is unchanged.
 //!
 //! Constructions measured:
@@ -48,7 +48,7 @@ use vallum_crypto::{
     LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
     KEM_ENCAPS_RANDOMNESS,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 // ── experimental constructions (bench-local, unadopted) ─────────────────────
 
@@ -169,7 +169,7 @@ fn exp_combiner(
 // ── wrapper suite: production 0x0006 in every respect except the combiner ──
 
 struct ExpSuite {
-    inner: SdkSuite,
+    inner: Suite,
     mode: ExpCombiner,
 }
 
@@ -282,8 +282,8 @@ fn bench_combiner_micro(c: &mut Criterion) {
     let (salt, ikm, info, _) = combiner_inputs();
     let mut group = c.benchmark_group("combiner_exp/micro");
 
-    let s4 = SdkSuite::from_id(0x0004).expect("0x0004 compiled in");
-    let s6 = SdkSuite::from_id(0x0006).expect("0x0006 compiled in");
+    let s4 = Suite::from_id(0x0004).expect("0x0004 compiled in");
+    let s6 = Suite::from_id(0x0006).expect("0x0006 compiled in");
 
     group.bench_function("prod-0x0004-single-hkdf-sha3_256", |b| {
         b.iter_batched(
@@ -372,8 +372,8 @@ const R_SEED: [u8; 32] = [0x44; 32];
 fn bench_full_exchange(c: &mut Criterion) {
     let mut group = c.benchmark_group("combiner_exp/full_exchange");
 
-    let s6 = SdkSuite::from_id(0x0006).expect("0x0006 compiled in");
-    let s4 = SdkSuite::from_id(0x0004).expect("0x0004 compiled in");
+    let s6 = Suite::from_id(0x0006).expect("0x0006 compiled in");
+    let s4 = Suite::from_id(0x0004).expect("0x0004 compiled in");
 
     // (label, suite as trait object). All four share identical legs, wire
     // shapes, and transcripts; production suites appear as themselves.

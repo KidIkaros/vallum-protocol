@@ -3,7 +3,7 @@
 use vallum_core::keys::*;
 use vallum_core::SessionKeys;
 use vallum_crypto::SharedSecret;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 fn session(transcript: [u8; 32], key: [u8; 32]) -> SessionKeys {
     SessionKeys {
@@ -24,7 +24,7 @@ fn directions(keys: &DataKeys) -> ([u8; 32], [u8; 32], [u8; 16], [u8; 16]) {
 
 #[test]
 fn directions_and_purposes_are_all_distinct() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let keys = DataKeys::from_session(&suite, &session([7u8; 32], [9u8; 32])).unwrap();
     let (i2r, r2i, n_i2r, n_r2i) = directions(&keys);
 
@@ -37,7 +37,7 @@ fn directions_and_purposes_are_all_distinct() {
 
 #[test]
 fn role_selects_opposite_halves() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let s = session([3u8; 32], [4u8; 32]);
 
     let init = DataKeys::from_session(&suite, &s)
@@ -55,7 +55,7 @@ fn role_selects_opposite_halves() {
 
 #[test]
 fn transcript_epoch_and_root_all_change_the_keys() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let base = session([5u8; 32], [6u8; 32]);
 
     let k0 = DataKeys::from_session(&suite, &base).unwrap();
@@ -81,7 +81,7 @@ fn transcript_epoch_and_root_all_change_the_keys() {
 
 #[test]
 fn derivation_is_deterministic() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let s = session([8u8; 32], [9u8; 32]);
     let a = DataKeys::from_session(&suite, &s).unwrap();
     let b = DataKeys::from_session(&suite, &s).unwrap();

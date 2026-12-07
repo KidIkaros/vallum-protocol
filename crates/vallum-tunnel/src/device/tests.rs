@@ -55,7 +55,7 @@ impl Randomness for ZeroRng {
 /// accept a peer again - exactly when it needs to.
 #[test]
 fn a_removed_peer_does_not_block_the_next_one() {
-    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
     let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
     let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("the peer's identity");
 
@@ -89,7 +89,7 @@ fn a_removed_peer_does_not_block_the_next_one() {
 /// problem instead of a projection that was never rebuilt.
 #[test]
 fn a_finalized_rotation_resolves_the_new_key_and_forgets_the_old() {
-    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
     let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
     let old = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("the replaced identity");
     let new = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("the rotated identity");
@@ -106,7 +106,7 @@ fn a_finalized_rotation_resolves_the_new_key_and_forgets_the_old() {
     let id = device.peers().next().expect("one peer").0;
     assert_eq!(device.peer_with_hint(&hint_of(&old)), Some((0, 0)));
 
-    assert!(device.rotate_identity(id, new.to_peer()));
+    assert_eq!(device.rotate_identity(id, new.to_peer()), Ok(true));
     assert_eq!(
         device.peer_with_hint(&hint_of(&new)),
         Some((0, 0)),
@@ -118,7 +118,7 @@ fn a_finalized_rotation_resolves_the_new_key_and_forgets_the_old() {
         "the replaced key answers from the window until finalize"
     );
 
-    assert!(device.finalize_identity(id));
+    assert_eq!(device.finalize_identity(id), Ok(true));
     assert_eq!(
         device.peer_with_hint(&hint_of(&new)),
         Some((0, 0)),
@@ -139,7 +139,7 @@ fn a_finalized_rotation_resolves_the_new_key_and_forgets_the_old() {
 /// already consults; the window just asserts a bound now.
 #[test]
 fn a_runtime_rotation_window_expires() {
-    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::SdkSuite::tri_hybrid());
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
     let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
     let old = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("the replaced identity");
     let new = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("the rotated identity");
@@ -155,7 +155,7 @@ fn a_runtime_rotation_window_expires() {
     .expect("device");
     let id = device.peers().next().expect("one peer").0;
 
-    assert!(device.rotate_identity(id, new.to_peer()));
+    assert_eq!(device.rotate_identity(id, new.to_peer()), Ok(true));
     // Inside the window both keys resolve.
     assert_eq!(device.peer_with_hint(&hint_of(&new)), Some((0, 0)));
     assert_eq!(device.peer_with_hint(&hint_of(&old)), Some((0, 1)));
@@ -175,4 +175,40 @@ fn a_runtime_rotation_window_expires() {
         device.validity_refusal(0, 0, ROTATION_WINDOW_SECS + 1),
         None
     );
+}
+
+#[test]
+fn unknown_or_removed_peer_mutations_return_unknown_peer() {
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
+    let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
+    let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("peer");
+    let rotated = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("rotated");
+
+    let mut device = Device::new(
+        suite,
+        me,
+        vec![PeerConfig::new("laptop", peer.to_peer())],
+        &mut ZeroRng,
+        0,
+    )
+    .expect("device");
+    let id = device.peers().next().expect("one peer").0;
+    assert_eq!(device.remove_peer(id), Ok(()));
+
+    assert_eq!(device.remove_peer(id), Err(ConfigError::UnknownPeer));
+    assert_eq!(device.set_name(id, "ghost"), Err(ConfigError::UnknownPeer));
+    assert_eq!(device.set_endpoint(id, None), Err(ConfigError::UnknownPeer));
+    assert_eq!(
+        device.set_persistent_keepalive(id, None),
+        Err(ConfigError::UnknownPeer)
+    );
+    assert_eq!(
+        device.set_preshared_key(id, None),
+        Err(ConfigError::UnknownPeer)
+    );
+    assert_eq!(
+        device.rotate_identity(id, rotated.to_peer()),
+        Err(ConfigError::UnknownPeer)
+    );
+    assert_eq!(device.finalize_identity(id), Err(ConfigError::UnknownPeer));
 }

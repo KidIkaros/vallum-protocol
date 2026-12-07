@@ -7,7 +7,7 @@
 //! half-assembled messages keyed by source address and message id, and a
 //! splitting rule for the way out.
 //!
-//! It sits between the socket and the [`Device`](crate::device::Device), on both
+//! It sits between the socket and the `Device`, on both
 //! directions of the same datagram:
 //!
 //! ```text
@@ -15,7 +15,7 @@
 //!   Device ──▶ a whole message ──▶ Segments::outbound ──▶ UDP datagrams
 //! ```
 //!
-//! [`Device`](crate::device::Device) never sees a fragment and never emits one,
+//! `Device` never sees a fragment and never emits one,
 //! so the protocol above is unchanged by segmentation and the frozen vectors do
 //! not move. This is a transport concern, and it belongs with the transport.
 //!
@@ -59,7 +59,7 @@ use std::net::SocketAddr;
 
 use super::{MAX_OUTER_DATAGRAM, OUTER_HEADER_LEN_V4, OUTER_HEADER_LEN_V6, REASSEMBLY_TIMEOUT_MS};
 
-use crate::rng::Randomness;
+use vallum_crypto::Randomness;
 
 /// How many messages the device will half-assemble at once.
 ///

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use vallum_core::identity::StaticIdentity;
 use vallum_core::Tai64n;
 use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 use vallum_tunnel::{Action, Clock, Device, Event, PeerConfig, Randomness};
 
 struct ZeroRng;
@@ -33,7 +33,7 @@ fn ipv4(destination: [u8; 4]) -> Vec<u8> {
 }
 
 fn device(allowed: &[&str], endpoint: SocketAddr) -> (Device, ZeroRng) {
-    let suite: Arc<dyn CryptoSuite> = Arc::new(SdkSuite::tri_hybrid());
+    let suite: Arc<dyn CryptoSuite> = Arc::new(Suite::TriHybrid);
     let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("identity");
     let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("identity");
     let config = PeerConfig::new("peer", peer.to_peer())

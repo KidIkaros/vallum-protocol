@@ -12,13 +12,13 @@
 
 use origin_crypto_sdk::signing::hybrid::bundle_cache_len;
 use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const SEED: [u8; 32] = [0xC7u8; 32];
 
 #[test]
 fn sign_keygen_populates_the_bundle_cache() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
 
     // This is its own test binary, so the process-global cache starts empty.
     assert_eq!(bundle_cache_len(), 0, "cache unexpectedly warm");

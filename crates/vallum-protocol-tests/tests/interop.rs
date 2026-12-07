@@ -26,7 +26,7 @@ use vallum_crypto::{
     LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
     KEM_ENCAPS_RANDOMNESS,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TIMESTAMP: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -130,19 +130,22 @@ fn default_run(suite: &dyn CryptoSuite) -> Exchange {
     run(suite, &a, &b, &c, &d, 0x0A0B_0C0D, 0xE0E1_E2E3, TIMESTAMP).expect("handshake")
 }
 
-fn shipped_suites() -> Vec<SdkSuite> {
-    let mut suites = vec![SdkSuite::x25519_sntrup761()];
-    if let Ok(ml) = SdkSuite::from_id(0x0002) {
+fn shipped_suites() -> Vec<Suite> {
+    let mut suites = vec![Suite::X25519Sntrup761];
+    if let Ok(ml) = Suite::from_id(0x0002) {
         suites.push(ml);
     }
-    if let Ok(tri) = SdkSuite::from_id(0x0003) {
+    if let Ok(tri) = Suite::from_id(0x0003) {
         suites.push(tri);
     }
-    if let Ok(post) = SdkSuite::from_id(0x0004) {
+    if let Ok(post) = Suite::from_id(0x0004) {
         suites.push(post);
     }
-    if let Ok(dual) = SdkSuite::from_id(0x0006) {
+    if let Ok(dual) = Suite::from_id(0x0006) {
         suites.push(dual);
+    }
+    if let Ok(decaf) = Suite::from_id(0x0007) {
+        suites.push(decaf);
     }
     suites
 }
@@ -187,7 +190,7 @@ fn legs_are_bound_to_all_three_operations() {
     // Op C is the only one bound to the *initiator's* static key: change it and
     // the derived keys must change even though the handshake still completes only
     // if the responder knows the new key.
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
 
     let ex1 = run(&suite, &a, &b, &c, &d, 1, 2, TIMESTAMP).unwrap();
@@ -208,7 +211,7 @@ fn legs_are_bound_to_all_three_operations() {
 
 #[test]
 fn fresh_handshake_seed_changes_the_key() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
 
     // The responder's fresh entropy must not touch InitHello (the initiator does
@@ -230,7 +233,7 @@ fn fresh_handshake_seed_changes_the_key() {
 
 #[test]
 fn the_exchange_is_deterministic() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let first = default_run(&suite);
     let second = default_run(&suite);
     assert_eq!(first.init_hello, second.init_hello);
@@ -245,7 +248,7 @@ fn mex_makes_the_static_secret_feed_the_encapsulation() {
     // share a handshake seed but differ in static identity must produce different
     // A ciphertexts — proving the static secret (not just fresh entropy) drives
     // the encapsulation.
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (_, b, c, d) = seeds();
     let initiator_a = StaticIdentity::generate(&suite, &[0x11u8; 32]).unwrap();
     let initiator_b = StaticIdentity::generate(&suite, &[0x99u8; 32]).unwrap();
@@ -278,7 +281,7 @@ fn mex_makes_the_static_secret_feed_the_encapsulation() {
 
 #[test]
 fn forged_confirmation_is_rejected() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -303,7 +306,7 @@ fn forged_confirmation_is_rejected() {
 
 #[test]
 fn forged_responder_confirmation_is_rejected() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -346,7 +349,7 @@ fn a_responder_confirmation_cannot_be_replayed_from_another_handshake() {
     // The responder's confirmation is keyed and transcript-bound, so replaying a
     // valid `RespHello` from one handshake into another fails the transcript
     // check rather than authenticating.
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -398,7 +401,7 @@ fn a_responder_confirmation_cannot_be_replayed_from_another_handshake() {
 
 #[test]
 fn missing_confirmation_field_is_a_framing_error() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -430,7 +433,7 @@ fn missing_confirmation_field_is_a_framing_error() {
 #[test]
 fn suite_downgrade_is_rejected() {
     // The responder runs 0x0003 but the message claims 0x0001.
-    let tri = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let tri = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&tri, &a).unwrap();
     let responder = StaticIdentity::generate(&tri, &b).unwrap();
@@ -452,7 +455,7 @@ fn same_shape_post_lattice_suites_do_not_interoperate() {
     // 0x0004 and 0x0006 share KEM legs and ciphertext sizes but intentionally
     // differ in combiner semantics. The suite id in the header must make the
     // mismatch loud before either side wastes time wondering why keys differ.
-    let sha3_only = SdkSuite::from_id(0x0004).expect("post-lattice");
+    let sha3_only = Suite::from_id(0x0004).expect("post-lattice");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&sha3_only, &a).unwrap();
     let responder = StaticIdentity::generate(&sha3_only, &b).unwrap();
@@ -478,7 +481,7 @@ fn same_shape_post_lattice_suites_do_not_interoperate() {
 
 #[test]
 fn wrong_receiver_index_is_rejected() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -516,7 +519,7 @@ fn wrong_receiver_index_is_rejected() {
 
 #[test]
 fn errors_do_not_leak_secrets_in_debug() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let ex = default_run(&suite);
     // Debug on the derived keys must not print key bytes.
     let key_hex = hex(ex.initiator.key.as_bytes());
@@ -535,14 +538,14 @@ fn errors_do_not_leak_secrets_in_debug() {
 /// "*before any KEM work*". Asserting the error alone would pass even if the
 /// two decapsulations still ran, so the test counts them.
 struct CountingSuite {
-    inner: SdkSuite,
+    inner: Suite,
     keygen: AtomicUsize,
     encaps: AtomicUsize,
     decaps: AtomicUsize,
 }
 
 impl CountingSuite {
-    fn new(inner: SdkSuite) -> Self {
+    fn new(inner: Suite) -> Self {
         Self {
             inner,
             keygen: AtomicUsize::new(0),
@@ -659,7 +662,7 @@ fn resp_hello_with(bytes: &[u8], tag_id: u16, value: &[u8]) -> Vec<u8> {
 /// KEM operation runs**.
 #[test]
 fn a_forged_resp_hello_costs_no_kem_work() {
-    let suite = CountingSuite::new(SdkSuite::from_id(0x0003).unwrap());
+    let suite = CountingSuite::new(Suite::from_id(0x0003).unwrap());
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -703,7 +706,7 @@ fn a_forged_resp_hello_costs_no_kem_work() {
 /// the check.
 #[test]
 fn a_missing_resp_hello_tag_is_a_framing_error() {
-    let suite = SdkSuite::from_id(0x0003).unwrap();
+    let suite = Suite::from_id(0x0003).unwrap();
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -735,7 +738,7 @@ fn a_missing_resp_hello_tag_is_a_framing_error() {
 /// otherwise repeat to burn CPU.
 #[test]
 fn a_tampered_resp_hello_fails_the_tag() {
-    let suite = SdkSuite::from_id(0x0003).unwrap();
+    let suite = Suite::from_id(0x0003).unwrap();
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -764,7 +767,7 @@ fn a_tampered_resp_hello_fails_the_tag() {
 /// other field is genuine: the key is per-handshake.
 #[test]
 fn a_resp_hello_tag_does_not_replay_across_handshakes() {
-    let suite = SdkSuite::from_id(0x0003).unwrap();
+    let suite = Suite::from_id(0x0003).unwrap();
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -807,7 +810,7 @@ fn a_resp_hello_tag_does_not_replay_across_handshakes() {
 /// handshake.
 #[test]
 fn a_retransmitted_resp_hello_still_verifies() {
-    let suite = SdkSuite::from_id(0x0003).unwrap();
+    let suite = Suite::from_id(0x0003).unwrap();
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -875,7 +878,7 @@ fn dump_frozen_vectors() {
 /// public key, so no extra configuration is needed to look it up.
 #[test]
 fn the_peer_hint_names_the_initiator_before_authentication() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, _) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -899,7 +902,7 @@ fn the_peer_hint_names_the_initiator_before_authentication() {
 /// configured peer is connecting.
 #[test]
 fn the_hint_does_not_appear_in_cleartext() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, _) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -919,7 +922,7 @@ fn the_hint_does_not_appear_in_cleartext() {
 /// is refused rather than completing a session under the wrong peer.
 #[test]
 fn a_hint_that_names_another_peer_is_refused() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, d) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -941,7 +944,7 @@ fn a_hint_that_names_another_peer_is_refused() {
 /// it is not a way to skip the check.
 #[test]
 fn a_tampered_or_missing_hint_is_rejected() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let (a, b, c, _) = seeds();
     let initiator = StaticIdentity::generate(&suite, &a).unwrap();
     let responder = StaticIdentity::generate(&suite, &b).unwrap();
@@ -992,7 +995,7 @@ fn a_tampered_or_missing_hint_is_rejected() {
 /// to its own peer by hint, and both handshakes complete independently.
 #[test]
 fn a_responder_picks_the_right_peer_out_of_several() {
-    let suite = SdkSuite::from_id(0x0003).expect("tri-hybrid");
+    let suite = Suite::from_id(0x0003).expect("tri-hybrid");
     let responder = StaticIdentity::generate(&suite, &[0x22u8; 32]).unwrap();
 
     let mut keys = Vec::new();
@@ -1095,7 +1098,7 @@ fn frozen_vectors_match() {
     ];
 
     for v in VECTORS {
-        let Ok(suite) = SdkSuite::from_id(v.suite_id) else {
+        let Ok(suite) = Suite::from_id(v.suite_id) else {
             continue; // suite not compiled in (`ml-kem` off)
         };
         let ex = default_run(&suite);

@@ -33,7 +33,7 @@ use vallum_crypto::{
     LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
     KEM_ENCAPS_RANDOMNESS,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 use vallum_tunnel::{Action, Clock, Device, Event, PeerConfig, PeerId, Prefix, Randomness};
 
 // ── test doubles ─────────────────────────────────────────────────────
@@ -61,14 +61,14 @@ impl Randomness for TestRng {
 /// The gate asserts that a forged `RespHello` reaches *no* KEM work, which the
 /// outcome alone cannot show.
 struct CountingSuite {
-    inner: SdkSuite,
+    inner: Suite,
     keygen: AtomicUsize,
     encaps: AtomicUsize,
     decaps: AtomicUsize,
 }
 
 impl CountingSuite {
-    fn new(inner: SdkSuite) -> Self {
+    fn new(inner: Suite) -> Self {
         Self {
             inner,
             keygen: AtomicUsize::new(0),
@@ -240,6 +240,7 @@ impl Net {
                     self.hosts[host].established.push((peer, epoch, role));
                 }
                 Action::Refused { .. } => {}
+                _ => {}
             }
         }
         sends
@@ -306,6 +307,7 @@ impl Net {
                                 host.established.push((peer, epoch, role));
                             }
                             Action::Refused { .. } => {}
+                            _ => {}
                         }
                     }
                 }
@@ -380,7 +382,7 @@ const A_SEED: [u8; 32] = [0xA1; 32];
 const B_SEED: [u8; 32] = [0xB2; 32];
 
 fn suite() -> Arc<dyn CryptoSuite> {
-    Arc::new(SdkSuite::tri_hybrid())
+    Arc::new(Suite::TriHybrid)
 }
 
 /// How a fixture's two peers are configured.
@@ -1678,7 +1680,7 @@ fn a_forged_resp_hello_costs_no_kem_work() {
     // Without the op-A-keyed tag, A would rebuild its state (ephemeral keygen +
     // an op-A encapsulation) and decapsulate twice before noticing. With it, the
     // forgery costs a parse and a KDF, and the handshake survives.
-    let counting = Arc::new(CountingSuite::new(SdkSuite::tri_hybrid()));
+    let counting = Arc::new(CountingSuite::new(Suite::TriHybrid));
     let mut net = net_full_suite(counting.clone(), Vec::new(), Shape::ROAMING, None, None);
 
     // A has a packet for B, so it starts a handshake. The `InitHello` is kept

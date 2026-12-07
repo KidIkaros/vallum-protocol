@@ -18,9 +18,12 @@ workspace = true
 [dev-dependencies]
 vallum-core = { path = "../vallum-core", features = ["test-internals"] }
 vallum-tunnel.workspace = true
+vallum-carrier.workspace = true
 vallum-crypto.workspace = true
 vallum-crypto-sdk.workspace = true
 criterion = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Bench-only: the experimental combiner-cost harness implements its candidate
 # constructions directly on the primitive. Never linked into any shipped binary.
 blake3 = "1.8"

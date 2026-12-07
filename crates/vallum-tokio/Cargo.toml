@@ -1,0 +1,34 @@
+[package]
+name = "vallum-tokio"
+description = "Async Tokio stream transport (VallumStream) built on vallum-protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["origin-crypto", "hqc", "ml-kem", "os-rng"]
+# Enables the built-in `origin-crypto-sdk` adapter (`Suite`).
+origin-crypto = ["vallum-protocol/origin-crypto"]
+# Enables HQC-128 post-lattice hybrid suites (0x0004, 0x0006, 0x0007).
+hqc = ["origin-crypto", "vallum-protocol/hqc"]
+# Enables ML-KEM-768 suites (0x0002, 0x0003).
+ml-kem = ["origin-crypto", "vallum-protocol/ml-kem"]
+# Enables OS-randomness handshake constructors (`connect`, `accept`, `PendingAccept::accept`).
+os-rng = ["vallum-protocol/os-rng"]
+
+[dependencies]
+tokio = { version = "1", features = ["io-util"] }
+vallum-protocol = { path = "../vallum-protocol", default-features = false, features = ["carrier"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal"] }
+
+[[example]]
+name = "bastion"
+required-features = ["origin-crypto", "hqc", "os-rng"]

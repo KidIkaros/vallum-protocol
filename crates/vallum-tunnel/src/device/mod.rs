@@ -126,8 +126,8 @@ use crate::error::ConfigError;
 use vallum_core::identity::PeerIdentity;
 
 use crate::peer::{PeerConfig, PeerId};
-use crate::rng::Randomness;
 use crate::routing::{packet_destination, packet_source, AllowedIps, Prefix};
+use vallum_crypto::Randomness;
 
 mod data;
 mod datagram;
@@ -184,6 +184,7 @@ impl Clock {
 
 /// Something the transport must react to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// A datagram arrived from the network, from `source`.
     ///
@@ -213,6 +214,7 @@ pub enum Event {
 /// dropped action is a dropped packet, and a test can consume the actions
 /// directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Action {
     /// Send these bytes to this address over UDP.
     Send {
@@ -252,6 +254,7 @@ pub enum Action {
 
 /// Why a handshake was refused before it started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refusal {
     /// The peer's identity document is past its `not_after`.
     IdentityExpired,
@@ -526,21 +529,33 @@ impl Device {
     }
 
     /// Set a peer's address explicitly, as a management interface would.
-    pub fn set_endpoint(&mut self, id: PeerId, endpoint: Option<SocketAddr>) {
-        if let Some(peer) = self.peers.get_mut(id.index()) {
-            if !peer.removed {
-                peer.endpoint = endpoint;
-            }
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn set_endpoint(
+        &mut self,
+        id: PeerId,
+        endpoint: Option<SocketAddr>,
+    ) -> Result<(), ConfigError> {
+        let Some(peer) = self.peers.get_mut(id.index()).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
+        };
+        peer.endpoint = endpoint;
+        Ok(())
     }
 
     /// Rename a peer at runtime.
-    pub fn set_name(&mut self, id: PeerId, name: impl Into<String>) {
-        if let Some(peer) = self.peers.get_mut(id.index()) {
-            if !peer.removed {
-                peer.config.set_name(name);
-            }
-        }
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn set_name(&mut self, id: PeerId, name: impl Into<String>) -> Result<(), ConfigError> {
+        let Some(peer) = self.peers.get_mut(id.index()).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
+        };
+        peer.config.set_name(name);
+        Ok(())
     }
 
     /// Rotate a peer onto a new identity, keeping the replaced one accepted
@@ -549,15 +564,19 @@ impl Device {
     ///
     /// The live session is untouched: its transport keys predate the swap, and
     /// the replaced identity answers handshakes until the peer adopts its own
-    /// new key (ADR-0019). Re-applying an installed rotation does nothing.
-    /// Returns whether the configuration changed.
-    pub fn rotate_identity(&mut self, id: PeerId, identity: PeerIdentity) -> bool {
-        let Some(peer) = self.peers.get_mut(id.index()) else {
-            return false;
+    /// new key (ADR-0019). Re-applying an installed rotation returns `Ok(false)`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn rotate_identity(
+        &mut self,
+        id: PeerId,
+        identity: PeerIdentity,
+    ) -> Result<bool, ConfigError> {
+        let Some(peer) = self.peers.get_mut(id.index()).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
         };
-        if peer.removed {
-            return false;
-        }
         // The replaced identity gets a window when it asserts none of its
         // own: the handshake path already refuses identities past their
         // `not_after` at every handshake, so a runtime rotation now expires
@@ -565,7 +584,7 @@ impl Device {
         let now_unix = self.now_ms / 1000;
         let window = Validity::new(now_unix, now_unix.saturating_add(ROTATION_WINDOW_SECS));
         if !peer.config.rotate_identity(identity, Some(window)) {
-            return false;
+            return Ok(false);
         }
         // The hint table is a projection of the accepted identities, built
         // once at `Peer::new`; rebuild it so an inbound handshake matches
@@ -589,27 +608,28 @@ impl Device {
                 )
             })
             .collect();
-        true
+        Ok(true)
     }
 
     /// Retire a peer's rotation window: the replaced identity is refused.
-    /// Returns whether a window was open.
-    pub fn finalize_identity(&mut self, id: PeerId) -> bool {
-        let Some(peer) = self.peers.get_mut(id.index()) else {
-            return false;
+    /// Returns `Ok(true)` if a window was open, `Ok(false)` if none was active.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn finalize_identity(&mut self, id: PeerId) -> Result<bool, ConfigError> {
+        let Some(peer) = self.peers.get_mut(id.index()).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
         };
-        if peer.removed {
-            return false;
-        }
         if !peer.config.clear_previous() {
-            return false;
+            return Ok(false);
         }
         // Retire the runtime accepted table too: the replaced identity must
         // stop answering handshakes immediately, and the hint table is a
         // projection of what is still accepted. Nothing else is touched — the
         // live session keeps its own keys, which predate the swap entirely.
         peer.previous.clear();
-        true
+        Ok(true)
     }
 
     /// Remove a peer at runtime.
@@ -617,14 +637,15 @@ impl Device {
     /// The table is append-only so a [`PeerId`] never comes to mean a different
     /// peer; removal marks the slot dead and clears everything that could still
     /// route to it.
-    pub fn remove_peer(&mut self, id: PeerId) {
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn remove_peer(&mut self, id: PeerId) -> Result<(), ConfigError> {
         let index = id.index();
-        let Some(peer) = self.peers.get_mut(index) else {
-            return;
+        let Some(peer) = self.peers.get_mut(index).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
         };
-        if peer.removed {
-            return;
-        }
         peer.removed = true;
         let indices = std::mem::take(&mut peer.indices);
         for index in indices {
@@ -637,12 +658,13 @@ impl Device {
         peer.pending_conf = None;
         peer.previous_own_index = None;
         peer.next_keepalive_ms = None;
+        Ok(())
     }
 
     /// Remove every peer, as `replace_peers` does.
     pub fn remove_all_peers(&mut self) {
         for index in 0..self.peers.len() {
-            self.remove_peer(PeerId::from_index(index));
+            let _ = self.remove_peer(PeerId::from_index(index));
         }
     }
 
@@ -727,33 +749,44 @@ impl Device {
 
     /// Replace a peer's configured PSK. The current session keeps running; the
     /// next handshake uses the new value.
-    pub fn set_preshared_key(&mut self, id: PeerId, psk: Option<SharedSecret>) {
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn set_preshared_key(
+        &mut self,
+        id: PeerId,
+        psk: Option<SharedSecret>,
+    ) -> Result<(), ConfigError> {
         let index = id.index();
-        let Some(peer) = self.peers.get_mut(index) else {
-            return;
+        let Some(peer) = self.peers.get_mut(index).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
         };
-        if peer.removed {
-            return;
-        }
         peer.config.set_preshared_key(psk);
         // An in-flight handshake was started under the old value and cannot
         // complete; the next attempt uses the new one.
         peer.handshake = Handshake::Idle;
         self.remap(index);
+        Ok(())
     }
 
     /// Replace a peer's persistent keepalive interval.
-    pub fn set_keepalive(&mut self, id: PeerId, interval: Option<Duration>) {
-        let index = id.index();
-        let Some(peer) = self.peers.get_mut(index) else {
-            return;
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::UnknownPeer`] if `id` does not name an active peer.
+    pub fn set_persistent_keepalive(
+        &mut self,
+        id: PeerId,
+        interval: Option<Duration>,
+    ) -> Result<(), ConfigError> {
+        let Some(peer) = self.peers.get_mut(id.index()).filter(|p| !p.removed) else {
+            return Err(ConfigError::UnknownPeer);
         };
-        if peer.removed {
-            return;
-        }
         peer.config.set_persistent_keepalive(interval);
         peer.next_keepalive_ms =
             interval.map(|interval| self.now_ms.saturating_add(keepalive_millis(interval)));
+        Ok(())
     }
 
     /// Replace the device's own identity. Every session and handshake is torn
@@ -839,6 +872,12 @@ impl Device {
     #[must_use]
     pub fn identity(&self) -> &StaticIdentity {
         &self.identity
+    }
+
+    /// The public [`PeerIdentity`] to share with remote peers.
+    #[must_use]
+    pub fn local_identity(&self) -> PeerIdentity {
+        self.identity.to_peer()
     }
 
     /// A peer's short fingerprint: the same 8-byte hint the wire uses.

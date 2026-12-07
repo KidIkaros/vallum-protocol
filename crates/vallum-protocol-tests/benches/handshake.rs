@@ -20,7 +20,7 @@ use vallum_core::{
     initiator_hello, initiator_process_resp, responder_process_conf, responder_process_init,
     PeerIdentity, StaticIdentity,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TIMESTAMP: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -31,7 +31,7 @@ const R_STATIC: [u8; 32] = [0x22; 32];
 const I_SEED: [u8; 32] = [0x33; 32];
 const R_SEED: [u8; 32] = [0x44; 32];
 
-fn identities(suite: &SdkSuite, signing: bool) -> (StaticIdentity, StaticIdentity) {
+fn identities(suite: &Suite, signing: bool) -> (StaticIdentity, StaticIdentity) {
     if signing {
         (
             StaticIdentity::generate_with_signing(suite, &I_STATIC).expect("initiator"),
@@ -45,7 +45,7 @@ fn identities(suite: &SdkSuite, signing: bool) -> (StaticIdentity, StaticIdentit
     }
 }
 
-fn bench_suite(c: &mut Criterion, suite: SdkSuite, label: &str, signing: bool) {
+fn bench_suite(c: &mut Criterion, suite: Suite, label: &str, signing: bool) {
     let (initiator, responder) = identities(&suite, signing);
     let i_peer = PeerIdentity::from_identity(&initiator);
     let r_peer = PeerIdentity::from_identity(&responder);
@@ -123,7 +123,7 @@ fn bench_suite(c: &mut Criterion, suite: SdkSuite, label: &str, signing: bool) {
 
 /// `responder_identify` without the `responder_accept` half.
 fn responder_process_init_identify(
-    suite: &SdkSuite,
+    suite: &Suite,
     responder: &StaticIdentity,
     init_hello: &[u8],
 ) -> Result<vallum_core::InitHelloInfo, vallum_core::HandshakeError> {
@@ -138,7 +138,7 @@ fn benches(c: &mut Criterion) {
         (0x0004, "post-lattice"),
         (0x0006, "post-lattice-dual"),
     ] {
-        let Ok(suite) = SdkSuite::from_id(id) else {
+        let Ok(suite) = Suite::from_id(id) else {
             continue; // not compiled in
         };
         bench_suite(c, suite, label, false);
@@ -146,7 +146,7 @@ fn benches(c: &mut Criterion) {
 
     // The signed tri-hybrid: Falcon-1024 is the cost that matters here, and it
     // is why the P3 artefact caches keygen.
-    if let Ok(suite) = SdkSuite::from_id(0x0003) {
+    if let Ok(suite) = Suite::from_id(0x0003) {
         bench_suite(c, suite, "tri-hybrid-signed", true);
     }
 }

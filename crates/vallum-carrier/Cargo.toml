@@ -1,0 +1,20 @@
+[package]
+name = "vallum-carrier"
+description = "Vallum carrier codecs: UDP segmentation, stream framing, LWO v2, and Shadowsocks AEAD obfuscation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vallum-core.workspace = true
+vallum-crypto.workspace = true
+
+[dev-dependencies]
+vallum-crypto-sdk.workspace = true
+proptest = "1"

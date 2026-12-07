@@ -45,17 +45,17 @@ use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use vallum_carrier::stream::{frame, FrameReader, FRAME_LEN_SIZE, MAX_FRAME};
 use vallum_core::{establish_epoch, Receiver, Role, Sender, PAYLOAD_LEN_SIZE};
 use vallum_crypto::SharedSecret;
-use vallum_crypto_sdk::SdkSuite;
-use vallum_tunnel::stream::{frame, FrameReader, FRAME_LEN_SIZE, MAX_FRAME};
+use vallum_crypto_sdk::Suite;
 
 const OWN: u32 = 0xAAAA_AAAA;
 const PEER: u32 = 0xBBBB_BBBB;
 
 /// A mirrored key pair, as a completed handshake leaves one.
-fn link() -> (SdkSuite, Sender, Receiver) {
-    let suite = SdkSuite::tri_hybrid();
+fn link() -> (Suite, Sender, Receiver) {
+    let suite = Suite::TriHybrid;
     let root = SharedSecret::new([0x33; 32]);
     let transcript = [0x44u8; 32];
     let (a_send, _a_recv) =

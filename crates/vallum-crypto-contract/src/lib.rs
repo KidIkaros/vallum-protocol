@@ -168,15 +168,16 @@ fn check_kem_tamper<S: CryptoSuite + ?Sized>(suite: &S, sk: &KemSecretKey, enc: 
     let bytes = enc.ciphertext.as_bytes();
     let mut tampered = bytes.to_vec();
     tampered[0] ^= 1;
-    let dec = suite
-        .kem_decaps(sk, &tampered)
-        .expect("kem_decaps of tampered ciphertext");
-    assert!(
-        dec.iter()
-            .zip(enc.shared_secrets.iter())
-            .any(|(a, b)| a.as_bytes() != b.as_bytes()),
-        "tampering the ciphertext did not change any recovered secret"
-    );
+    // Canonical-decoding legs (such as decaf448) reject invalid encodings with Err(_);
+    // implicit-rejection legs return Ok(dec) whose shared secrets must diverge.
+    if let Ok(dec) = suite.kem_decaps(sk, &tampered) {
+        assert!(
+            dec.iter()
+                .zip(enc.shared_secrets.iter())
+                .any(|(a, b)| a.as_bytes() != b.as_bytes()),
+            "tampering the ciphertext did not change any recovered secret"
+        );
+    }
 
     // A wrong-length ciphertext must be rejected, not silently truncated.
     assert!(

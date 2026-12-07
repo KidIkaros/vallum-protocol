@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Where randomness enters the transport.
+//! Caller-supplied randomness boundary for deterministic sans-IO state machines.
 //!
-//! The same rule as [`vallum_core`]: the crate holds no generator, so a test can
-//! replay a session byte for byte and the transport cannot quietly grow a
-//! dependency on a global RNG. The device asks for bytes; the caller decides
-//! where they come from.
-//!
-//! The traffic is small and infrequent — one 32-byte seed per handshake
-//! attempt, one nonce per cookie reply, one `u64` per shaping event, one seed per
-//! cookie-secret rotation — so an implementation is free to be conservative. It
-//! only has to be unpredictable, which is exactly what a caller can supply and
-//! this crate cannot verify.
+//! Lower crates (`vallum-core`, `vallum-tunnel`, `vallum-carrier`) hold no RNG,
+//! so a test can replay a session byte for byte and the protocol core cannot
+//! quietly grow a dependency on a global entropy source. The engine asks for
+//! bytes; the caller decides where they come from.
 
 /// A source of unpredictable bytes.
 ///

@@ -19,111 +19,136 @@
 //!   bounded `IdentityDocument` certificates.
 //! - **Committing AEAD transport**: 256-bit `ChaCha20-BLAKE3` with sliding-window
 //!   replay protection, `mac1`/`mac2` anti-flood admission, epoch ratcheting by fresh
-//!   handshake, traffic-shaping state machines, and non-fragmenting UDP envelopes.
+//!   handshake, traffic-shaping state machines, and optional carrier codecs.
 //!
-//! ## Two-layer API
+//! ## API Surface
 //!
-//! 1. **High-level facade** (this crate):
-//!    - [`channel`] (`Initiator`, `Responder`, `Channel`) for direct 1-to-1 encrypted channels.
-//!    - [`tunnel`] (`Tunnel`, `TunnelBuilder`) for multi-peer layer-3 cryptokey routing with
-//!      bundled `SystemClock` and fail-closed `OsRng`.
-//! 2. **Low-level sans-IO & trait crates** (in [`low_level`]):
-//!    - [`vallum_crypto`] — dependency-free [`CryptoSuite`] trait boundary.
-//!    - [`vallum_core`] — byte-exact seeded handshake, TLV wire, shaping, and key schedule.
-//!    - [`vallum_tunnel`] — deterministic sans-IO [`Device`] state machine.
+//! - [`channel`] (`Initiator`, `Responder`, `Channel`, `HandshakeConfig`) for
+//!   1-to-1 encrypted channels.
+//! - [`identity`] (`StaticIdentity`, `PeerIdentity`, `generate`, `generate_with_signing`)
+//!   for endpoint keys and certificates.
+//! - [`runtime`] (`HostRuntime`, `SystemClock`, `OsRng`) for fallible OS clock and
+//!   entropy wiring at the application edge.
+//! - `tunnel` (`tunnel` feature) — re-exports `vallum-tunnel`'s pure sans-IO
+//!   `Device`, `PeerConfig`, `AllowedIps`, and `Prefix`.
+//! - `carrier` (`carrier` feature) — re-exports `vallum-carrier`'s pure buffer
+//!   codecs (`segment`, `stream`, `lwo`, `ss`).
+//! - [`sans_io`] — direct access to the underlying sans-IO and trait-boundary crates.
 //!
 //! ## Quick start: 1-to-1 channel
 //!
 //! ```rust
-//! use vallum_protocol::{Channel, Identity, Initiator, Responder, Suite};
+//! # #[cfg(all(feature = "origin-crypto", feature = "os-rng"))]
+//! # fn main() -> Result<(), vallum_protocol::Error> {
+//! use vallum_protocol::{identity, Channel, HandshakeConfig, Initiator, Responder, Suite};
 //!
 //! let suite = Suite::preferred();
-//! let alice = Identity::generate(&suite)?;
-//! let bob = Identity::generate(&suite)?;
+//! let alice = identity::generate(&suite)?;
+//! let bob = identity::generate(&suite)?;
+//! let alice_pub = alice.to_peer();
+//! let bob_pub = bob.to_peer();
 //!
 //! // Alice initiates -> Bob accepts -> Alice finishes -> Bob finishes
-//! let (initiator, init_hello) = Initiator::start(suite, &alice, &bob.public())?;
-//! let (responder, resp_hello) = Responder::accept(suite, &bob, &alice.public(), &init_hello)?;
-//! let (mut alice_chan, init_conf) = initiator.finish(&alice, &resp_hello)?;
+//! let (initiator, init_hello) = Initiator::start(HandshakeConfig::new(suite, &alice, &bob_pub))?;
+//! let (responder, resp_hello) =
+//!     Responder::accept(HandshakeConfig::new(suite, &bob, &alice_pub), &init_hello)?;
+//! let (mut alice_chan, init_conf) = initiator.finish(&resp_hello)?;
 //! let mut bob_chan: Channel = responder.finish(&init_conf)?;
 //!
 //! let packet = alice_chan.seal(b"post-quantum hello")?;
 //! assert_eq!(bob_chan.open(&packet)?, b"post-quantum hello");
-//! # Ok::<(), vallum_protocol::Error>(())
+//! # Ok(())
+//! # }
+//! # #[cfg(not(all(feature = "origin-crypto", feature = "os-rng")))]
+//! # fn main() {}
 //! ```
 //!
-//! ## Quick start: Layer-3 `Tunnel`
+//! ## Quick start: Sans-IO `Device` with `HostRuntime`
 //!
 //! ```rust
-//! use vallum_protocol::{Action, Identity, PeerConfig, Prefix, Suite, Tunnel};
+//! # #[cfg(all(feature = "origin-crypto", feature = "os-rng", feature = "tunnel"))]
+//! # fn main() -> Result<(), vallum_protocol::Error> {
+//! use vallum_protocol::{identity, HostRuntime, PeerConfig, Prefix, Suite};
 //!
 //! let suite = Suite::preferred();
-//! let alice = Identity::generate(&suite)?;
-//! let bob = Identity::generate(&suite)?;
-//! let alice_pub = alice.public();
-//! let bob_pub = bob.public();
+//! let alice = identity::generate(&suite)?;
+//! let bob = identity::generate(&suite)?;
+//! let mut runtime = HostRuntime::new();
 //!
-//! let _alice_tunnel = Tunnel::builder(suite, alice)
-//!     .peer(PeerConfig::new("bob", bob_pub).with_allowed_ips(["10.0.0.2/32".parse::<Prefix>().unwrap()]))
-//!     .build()?;
+//! let _alice_device = runtime.create_device(
+//!     suite,
+//!     alice,
+//!     vec![PeerConfig::new("bob", bob.to_peer())
+//!         .with_allowed_ips(["10.0.0.2/32".parse::<Prefix>().unwrap()])],
+//! )?;
 //!
-//! let _bob_tunnel = Tunnel::builder(suite, bob)
-//!     .peer(PeerConfig::new("alice", alice_pub).with_allowed_ips(["10.0.0.1/32".parse::<Prefix>().unwrap()]))
-//!     .build()?;
-//! # Ok::<(), vallum_protocol::Error>(())
+//! let _bob_device = runtime.create_device(
+//!     suite,
+//!     bob,
+//!     vec![],
+//! )?;
+//! # Ok(())
+//! # }
+//! # #[cfg(not(all(feature = "origin-crypto", feature = "os-rng", feature = "tunnel")))]
+//! # fn main() {}
 //! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-pub mod carrier;
 pub mod channel;
 pub mod error;
 pub mod identity;
 pub mod runtime;
-#[cfg(feature = "sdk")]
-pub mod suite;
-pub mod tunnel;
+
+#[cfg(feature = "carrier")]
+pub use vallum_carrier as carrier;
+#[cfg(feature = "tunnel")]
+pub use vallum_tunnel as tunnel;
 
 /// Direct access to the underlying sans-IO and trait-boundary crates.
-pub mod low_level {
+pub mod sans_io {
+    #[cfg(feature = "carrier")]
+    pub use vallum_carrier as carrier;
     pub use vallum_core as core;
     pub use vallum_crypto as crypto;
-    #[cfg(feature = "sdk")]
+    #[cfg(feature = "origin-crypto")]
     pub use vallum_crypto_sdk as crypto_sdk;
+    #[cfg(feature = "tunnel")]
     pub use vallum_tunnel as tunnel;
 }
 
-/// Convenient prelude importing the common `vallum-protocol` facade types.
+/// Convenient prelude importing the cohesive high-level `vallum-protocol` API.
 pub mod prelude {
-    #[cfg(feature = "os-rng")]
-    pub use crate::runtime::OsRng;
-    #[cfg(feature = "sdk")]
-    pub use crate::suite::Suite;
-    #[cfg(feature = "os-rng")]
-    pub use crate::tunnel::Tunnel;
+    #[cfg(all(feature = "os-rng", feature = "tunnel"))]
+    pub use crate::runtime::HostRuntime;
+    #[cfg(feature = "origin-crypto")]
+    pub use crate::Suite;
     pub use crate::{
-        Action, Channel, ConfigError, DataError, Device, Error, Event, HandshakeError,
-        HandshakeOptions, Identity, Initiator, PeerConfig, PeerId, PeerIdentity, Prefix, Responder,
-        Role, SharedSecret, SystemClock, TunnelBuilder,
+        identity, Channel, DeterministicAccept, DeterministicInit, Error, HandshakeConfig,
+        InitHelloInfo, Initiator, PeerIdentity, Responder, SharedSecret, StaticIdentity,
     };
+    #[cfg(feature = "tunnel")]
+    pub use crate::{Action, Device, Event, PeerConfig, Prefix};
 }
 
-pub use channel::{Channel, HandshakeOptions, Initiator, Responder};
-pub use error::Error;
-pub use identity::{
-    Identity, IdentityDocument, PeerIdentity, SigningIdentity, StaticIdentity, Validity,
+pub use channel::{
+    Channel, DeterministicAccept, DeterministicInit, HandshakeConfig, InitHelloInfo, Initiator,
+    Responder, RETAIN_PREVIOUS_EPOCH_MS,
 };
+pub use error::{ClockError, EntropyError, Error};
+pub use identity::{
+    IdentityDocument, PeerIdentity, PublicLineError, SigningIdentity, StaticIdentity, Validity,
+    PUBLIC_LINE_TAG,
+};
+#[cfg(all(feature = "os-rng", feature = "tunnel"))]
+pub use runtime::HostRuntime;
 #[cfg(feature = "os-rng")]
 pub use runtime::OsRng;
 pub use runtime::SystemClock;
-#[cfg(feature = "sdk")]
-pub use suite::Suite;
-#[cfg(feature = "os-rng")]
-pub use tunnel::Tunnel;
-pub use tunnel::{
-    Action, AllowedIps, Clock, ConfigError, Device, Event, PeerConfig, PeerId, PeerStats, Prefix,
-    Randomness, Refusal, TunnelBuilder,
-};
-pub use vallum_core::{DataError, HandshakeError, Role, Tai64n};
-pub use vallum_crypto::{CryptoSuite, SharedSecret, SuiteError};
+pub use vallum_core::{Role, Tai64n};
+pub use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
+#[cfg(feature = "origin-crypto")]
+pub use vallum_crypto_sdk::Suite;
+#[cfg(feature = "tunnel")]
+pub use vallum_tunnel::{Action, AllowedIps, Device, Event, PeerConfig, Prefix};

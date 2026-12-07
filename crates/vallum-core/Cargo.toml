@@ -23,4 +23,6 @@ test-internals = []
 
 [dependencies]
 vallum-crypto.workspace = true
-ipnet.workspace = true
+
+[dev-dependencies]
+proptest = "1"

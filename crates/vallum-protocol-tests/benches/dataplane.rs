@@ -18,7 +18,7 @@ use vallum_core::{
     initiator_hello, initiator_process_resp, responder_process_conf, responder_process_init,
     PeerIdentity, StaticIdentity,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TIMESTAMP: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -31,7 +31,7 @@ const R_SEED: [u8; 32] = [0x44; 32];
 /// The largest inner payload a 1380-byte MTU can carry in one data message.
 const MAX_PAYLOAD: usize = 1380;
 
-fn sessions(suite: &SdkSuite) -> (Sender, Receiver) {
+fn sessions(suite: &Suite) -> (Sender, Receiver) {
     let initiator = StaticIdentity::generate(suite, &I_STATIC).expect("initiator");
     let responder = StaticIdentity::generate(suite, &R_STATIC).expect("responder");
     let i_peer = PeerIdentity::from_identity(&initiator);
@@ -51,7 +51,7 @@ fn sessions(suite: &SdkSuite) -> (Sender, Receiver) {
     (sender, receiver)
 }
 
-fn bench_data_plane(c: &mut Criterion, suite: &SdkSuite, label: &str) {
+fn bench_data_plane(c: &mut Criterion, suite: &Suite, label: &str) {
     let (mut sender, mut receiver) = sessions(suite);
 
     for size in [64usize, 512, MAX_PAYLOAD] {
@@ -93,7 +93,7 @@ fn benches(c: &mut Criterion) {
         (0x0004, "post-lattice"),
         (0x0006, "post-lattice-dual"),
     ] {
-        let Ok(suite) = SdkSuite::from_id(id) else {
+        let Ok(suite) = Suite::from_id(id) else {
             continue;
         };
         bench_data_plane(c, &suite, label);

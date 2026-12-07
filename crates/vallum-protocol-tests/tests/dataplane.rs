@@ -33,7 +33,7 @@ use vallum_core::{
     PAYLOAD_LEN_SIZE, PROTOCOL_VERSION, REPLAY_WINDOW,
 };
 use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TIMESTAMP: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -49,7 +49,7 @@ fn peer(identity: &StaticIdentity) -> PeerIdentity {
 
 /// A live session: both endpoints, both directions.
 struct Live {
-    suite: SdkSuite,
+    suite: Suite,
     init_keys: SessionKeys,
     resp_keys: SessionKeys,
     a_send: Sender,
@@ -70,7 +70,7 @@ impl Live {
         init_seed: [u8; 32],
         resp_seed: [u8; 32],
     ) -> Self {
-        let suite = SdkSuite::tri_hybrid();
+        let suite = Suite::TriHybrid;
 
         let initiator = StaticIdentity::generate(&suite, &init_static).expect("initiator identity");
         let responder = StaticIdentity::generate(&suite, &resp_static).expect("responder identity");
@@ -175,7 +175,7 @@ fn both_endpoints_agree_the_session_is_the_same_one() {
 
 #[test]
 fn a_data_packet_is_a_data_message_and_nothing_else() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let mut live = Live::new();
     let packet = live.a_send.seal(&suite, b"hello").unwrap();
 
@@ -480,11 +480,7 @@ fn a_forged_counter_cannot_advance_the_window() {
 
 /// Build an `InitHello`-shaped message that carries the cookie fields, using the
 /// same helper the protocol itself uses.
-fn signed_hello(
-    suite: &SdkSuite,
-    responder_pk: &[u8],
-    cookie: Option<&[u8; COOKIE_SIZE]>,
-) -> Vec<u8> {
+fn signed_hello(suite: &Suite, responder_pk: &[u8], cookie: Option<&[u8; COOKIE_SIZE]>) -> Vec<u8> {
     let mut builder = MessageBuilder::new(MessageHeader {
         version: PROTOCOL_VERSION,
         message_type: MessageType::InitHello,
@@ -501,7 +497,7 @@ fn signed_hello(
 
 #[test]
 fn the_admission_gate_costs_nothing_before_it_admits() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let responder = StaticIdentity::generate(&suite, &[0x22u8; 32]).unwrap();
     let responder_pk = responder.public().as_bytes();
     let client = b"203.0.113.7:51820";
@@ -578,7 +574,7 @@ fn the_admission_gate_costs_nothing_before_it_admits() {
 
 #[test]
 fn under_load_without_a_cookie_gets_a_cookie_and_nothing_more() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let responder = StaticIdentity::generate(&suite, &[0x22u8; 32]).unwrap();
     let responder_pk = responder.public().as_bytes();
     let client = b"203.0.113.7:51820";
@@ -616,7 +612,7 @@ fn under_load_without_a_cookie_gets_a_cookie_and_nothing_more() {
 
 #[test]
 fn a_cookie_is_bound_to_the_client_address() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let responder = StaticIdentity::generate(&suite, &[0x22u8; 32]).unwrap();
     let responder_pk = responder.public().as_bytes();
     let secret = CookieSecret::new(&[0x55u8; 32]);
@@ -655,7 +651,7 @@ fn a_cookie_is_bound_to_the_client_address() {
 /// never share a key except through the sealed reply.
 #[test]
 fn a_cookie_reply_turns_a_refusal_into_a_retry_that_is_admitted() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let responder = StaticIdentity::generate(&suite, &[0x22u8; 32]).unwrap();
     let responder_pk = responder.public().as_bytes();
     let client = b"203.0.113.7:51820";
@@ -722,7 +718,7 @@ fn a_cookie_reply_turns_a_refusal_into_a_retry_that_is_admitted() {
 
 #[test]
 fn a_cookie_keeps_working_across_a_rotation_but_not_forever() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let client = b"203.0.113.7:51820";
 
     let mut secret = CookieSecret::new(&[0x55u8; 32]);
@@ -767,7 +763,7 @@ fn a_cookie_keeps_working_across_a_rotation_but_not_forever() {
 
 #[test]
 fn a_cookie_reply_is_readable_only_with_the_request_it_answers() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let secret = CookieSecret::new(&[0x55u8; 32]);
     let client = b"203.0.113.7:51820";
     let cookie = secret.cookie(&suite, client).unwrap();
@@ -793,7 +789,7 @@ fn the_parser_reproduces_exactly_what_the_sender_covered() {
     // The responder recomputes mac1 over the *parsed* fields, so any asymmetry
     // between what the sender covered and what the parser exposes would show up
     // as a spurious rejection. Build, serialise, re-parse, compare.
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let responder_pk = b"a responder static public key";
     let cookie = CookieSecret::new(&[0x55u8; 32])
         .cookie(&suite, b"203.0.113.7:51820")

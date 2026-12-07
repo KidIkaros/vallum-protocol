@@ -30,7 +30,7 @@
 //! 2. **A hard size cap** — a message over [`MAX_HANDSHAKE_MESSAGE`] is refused
 //!    on both build and parse. The cap bounds memory, it does not bound a
 //!    datagram: a message this large fits no real path, and
-//!    `vallum_tunnel::segment` is what carries one in pieces.
+//!    `vallum_carrier::segment` is what carries one in pieces.
 
 use crate::error::HandshakeError;
 
@@ -51,7 +51,7 @@ pub const FIELD_HEADER_LEN: usize = 4;
 /// The largest message the default tri-hybrid suite produces is well under this
 /// (about 4.6 KiB). A handshake that does not fit is a protocol error, never a
 /// fragmentation opportunity — but a message that does not fit one *datagram* is
-/// not an error, and is not left to IP fragmentation: `vallum_tunnel::segment`
+/// not an error, and is not left to IP fragmentation: `vallum_carrier::segment`
 /// carries it as a sequence of whole UDP datagrams, each one with the transport
 /// header a NAT needs to translate it.
 pub const MAX_HANDSHAKE_MESSAGE: usize = 16 * 1024;
@@ -61,7 +61,7 @@ pub const MAX_HANDSHAKE_MESSAGE: usize = 16 * 1024;
 /// Deliberately the same value as [`MAX_HANDSHAKE_MESSAGE`]. A tunnelled
 /// layer-3 packet is MTU-bounded — comfortably under 2 KiB — so this cap is a
 /// memory bound against a hostile peer, not a packet-size budget; what fits a
-/// datagram is `vallum_tunnel::segment`'s decision, for both planes. One
+/// datagram is `vallum_carrier::segment`'s decision, for both planes. One
 /// parser and one cap for both planes means there is no second framing
 /// implementation to get subtly wrong.
 pub const MAX_DATA_MESSAGE: usize = MAX_HANDSHAKE_MESSAGE;

@@ -18,12 +18,14 @@
 //! | `0x0003` | X25519 + sntrup761 + ML-KEM-768 | legacy floor |
 //! | `0x0004` | X25519 + sntrup761 + HQC-128 | no |
 //! | `0x0006` | X25519 + sntrup761 + HQC-128, dual-KDF combiner | **preferred** |
+//! | `0x0007` | decaf448 + sntrup761 + HQC-128, dual-KDF combiner, Ed448+Falcon-1024 | opt-in (~224-bit classical) |
 //!
 //! ## Mapping table (SDK → suite leg)
 //!
 //! | Leg | SDK API |
-//! |-----|---------|
+//! |---|---|
 //! | X25519 | `x25519::X25519KeyPair` |
+//! | decaf448 | `decaf448::Decaf448KeyPair` |
 //! | sntrup761 | `pqc::ntru_prime::NtruPrime` |
 //! | ML-KEM-768 | `pqc::ml_kem::MlKem768Kem` |
 //! | KDF | `kdf::hkdf::hkdf_sha3_256` |
@@ -33,13 +35,21 @@
 
 #![forbid(unsafe_code)]
 
+use core::fmt;
 use std::sync::Arc;
 
 use origin_crypto_sdk::chacha20_blake3::ChaCha20Blake3;
+use origin_crypto_sdk::decaf448::{
+    Decaf448KeyPair, Decaf448PublicKey, Decaf448Scalar, PUBLIC_KEY_SIZE as DECAF448_PK_SIZE,
+    UNIFORM_BYTES_SIZE as DECAF448_UNIFORM_SIZE,
+};
 use origin_crypto_sdk::drbg::ChaCha20Rng;
 use origin_crypto_sdk::kdf::hkdf::hkdf_sha3_256;
 #[cfg(feature = "hqc")]
 use origin_crypto_sdk::kdf::hkdf::{hkdf_blake3, hkdf_sha3_512};
+use origin_crypto_sdk::pqc::ed448::{
+    PUBLIC_KEY_SIZE as ED448_PK_SIZE, SIGNATURE_SIZE as ED448_SIG_SIZE,
+};
 use origin_crypto_sdk::pqc::falcon1024::sizes as falcon_sizes;
 use origin_crypto_sdk::pqc::ntru_prime::{
     constants as ntru, Ciphertext as NtruCiphertext, NtruPrime, PrivateKey as NtruSecret,
@@ -47,7 +57,7 @@ use origin_crypto_sdk::pqc::ntru_prime::{
 };
 use origin_crypto_sdk::sha3_256;
 use origin_crypto_sdk::signing::hybrid::HybridSigningKeyBundle;
-use origin_crypto_sdk::signing::wire::HybridSig;
+use origin_crypto_sdk::signing::wire::{HybridEd448Sig, HybridSig};
 use origin_crypto_sdk::x25519::{X25519KeyPair, X25519PublicKey};
 
 use vallum_crypto::{
@@ -70,6 +80,9 @@ pub const SUITE_POST_LATTICE: u16 = 0x0004;
 /// the combiner semantics. Id `0x0005` is retired in the SDK registry and is
 /// not valid here.
 pub const SUITE_POST_LATTICE_DUAL: u16 = 0x0006;
+/// Suite id: `decaf448 + sntrup761 + HQC-128` with dual-KDF combiner and
+/// `Ed448 + Falcon-1024` hybrid identity signatures (opt-in ~224-bit classical floor).
+pub const SUITE_POST_LATTICE_DECAF448_DUAL: u16 = 0x0007;
 
 /// Domain separation for per-leg seed derivation.
 const DERIVE_INFO: &[u8] = b"vallum/sdk-suite/v1";
@@ -78,85 +91,84 @@ const ENCAPS_DERIVE_INFO: &[u8] = b"vallum/sdk-suite/encaps/v1";
 /// Domain separation for the hybrid identity key.
 const SIGN_DOMAIN: &str = "vallum/identity/v1";
 
-/// An `origin-crypto-sdk`-backed suite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SdkSuite {
-    id: u16,
+/// An `origin-crypto-sdk`-backed Vallum cipher suite.
+///
+/// Every variant selects both the KEM leg combination and key-schedule binding
+/// committed into the handshake transcript. Callers needing a custom provider
+/// can pass any `Arc<dyn CryptoSuite>` directly instead of `Suite`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Suite {
+    /// `0x0007` — `decaf448 + sntrup761 + HQC-128` (dual-KDF) + `Ed448 + Falcon-1024` signatures.
+    #[cfg(feature = "hqc")]
+    PostLatticeDecaf448Dual,
+    /// `0x0006` — `X25519 + sntrup761 + HQC-128` with dual-KDF combiner (**preferred**).
+    #[cfg(feature = "hqc")]
+    PostLatticeDual,
+    /// `0x0004` — `X25519 + sntrup761 + HQC-128`.
+    #[cfg(feature = "hqc")]
+    PostLattice,
+    /// `0x0003` — `X25519 + sntrup761 + ML-KEM-768` (legacy tri-hybrid floor).
+    #[cfg(feature = "ml-kem")]
+    TriHybrid,
+    /// `0x0002` — `X25519 + ML-KEM-768`.
+    #[cfg(feature = "ml-kem")]
+    X25519MlKem768,
+    /// `0x0001` — `X25519 + sntrup761` (non-NIST-pure fallback).
+    X25519Sntrup761,
 }
 
-impl SdkSuite {
+impl Suite {
     /// Returns the preferred suite enabled by the current feature flags.
     #[must_use]
-    pub fn preferred() -> Self {
+    pub const fn preferred() -> Self {
         #[cfg(feature = "hqc")]
         {
-            Self::post_lattice_dual()
+            Self::PostLatticeDual
         }
         #[cfg(all(not(feature = "hqc"), feature = "ml-kem"))]
         {
-            Self::tri_hybrid()
+            Self::TriHybrid
         }
         #[cfg(all(not(feature = "hqc"), not(feature = "ml-kem")))]
         {
-            Self::x25519_sntrup761()
+            Self::X25519Sntrup761
         }
     }
 
     /// Returns the 16-bit wire suite identifier.
     #[must_use]
-    pub const fn id(&self) -> u16 {
-        self.id
+    pub const fn id(self) -> u16 {
+        match self {
+            #[cfg(feature = "hqc")]
+            Self::PostLatticeDecaf448Dual => SUITE_POST_LATTICE_DECAF448_DUAL,
+            #[cfg(feature = "hqc")]
+            Self::PostLatticeDual => SUITE_POST_LATTICE_DUAL,
+            #[cfg(feature = "hqc")]
+            Self::PostLattice => SUITE_POST_LATTICE,
+            #[cfg(feature = "ml-kem")]
+            Self::TriHybrid => SUITE_TRI_HYBRID,
+            #[cfg(feature = "ml-kem")]
+            Self::X25519MlKem768 => SUITE_X25519_MLKEM768,
+            Self::X25519Sntrup761 => SUITE_X25519_SNTRUP761,
+        }
     }
 
     /// Returns a human-readable identifier for this suite.
     #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self.id {
-            SUITE_X25519_SNTRUP761 => "x25519-sntrup761",
-            SUITE_X25519_MLKEM768 => "x25519-mlkem768",
-            SUITE_TRI_HYBRID => "x25519-sntrup761-mlkem768",
-            SUITE_POST_LATTICE => "x25519-sntrup761-hqc128",
-            SUITE_POST_LATTICE_DUAL => "x25519-sntrup761-hqc128-dual",
-            _ => "unknown",
-        }
-    }
-
-    /// The legacy tri-hybrid floor: `X25519 + sntrup761 + ML-KEM-768`.
-    #[cfg(feature = "ml-kem")]
-    pub fn tri_hybrid() -> Self {
-        Self {
-            id: SUITE_TRI_HYBRID,
-        }
-    }
-
-    /// `X25519 + sntrup761` — the non-NIST-pure fallback.
-    pub fn x25519_sntrup761() -> Self {
-        Self {
-            id: SUITE_X25519_SNTRUP761,
-        }
-    }
-
-    /// `X25519 + ML-KEM-768`.
-    #[cfg(feature = "ml-kem")]
-    pub fn x25519_ml_kem_768() -> Self {
-        Self {
-            id: SUITE_X25519_MLKEM768,
-        }
-    }
-
-    /// `X25519 + sntrup761 + HQC-128` (post-lattice code-based diversity).
-    #[cfg(feature = "hqc")]
-    pub fn post_lattice() -> Self {
-        Self {
-            id: SUITE_POST_LATTICE,
-        }
-    }
-
-    /// `X25519 + sntrup761 + HQC-128` with the dual-KDF combiner.
-    #[cfg(feature = "hqc")]
-    pub fn post_lattice_dual() -> Self {
-        Self {
-            id: SUITE_POST_LATTICE_DUAL,
+    pub const fn name(self) -> &'static str {
+        match self {
+            #[cfg(feature = "hqc")]
+            Self::PostLatticeDecaf448Dual => "decaf448-sntrup761-hqc128-dual",
+            #[cfg(feature = "hqc")]
+            Self::PostLatticeDual => "x25519-sntrup761-hqc128-dual",
+            #[cfg(feature = "hqc")]
+            Self::PostLattice => "x25519-sntrup761-hqc128",
+            #[cfg(feature = "ml-kem")]
+            Self::TriHybrid => "x25519-sntrup761-mlkem768",
+            #[cfg(feature = "ml-kem")]
+            Self::X25519MlKem768 => "x25519-mlkem768",
+            Self::X25519Sntrup761 => "x25519-sntrup761",
         }
     }
 
@@ -166,14 +178,6 @@ impl SdkSuite {
     ///
     /// [`SuiteError`] if the id is unknown or requires a disabled feature.
     pub fn from_id(id: u16) -> Result<Self, SuiteError> {
-        let known = matches!(
-            id,
-            SUITE_X25519_SNTRUP761
-                | SUITE_X25519_MLKEM768
-                | SUITE_TRI_HYBRID
-                | SUITE_POST_LATTICE
-                | SUITE_POST_LATTICE_DUAL
-        );
         #[cfg(not(feature = "ml-kem"))]
         if id == SUITE_X25519_MLKEM768 || id == SUITE_TRI_HYBRID {
             return Err(SuiteError::new(
@@ -181,22 +185,52 @@ impl SdkSuite {
             ));
         }
         #[cfg(not(feature = "hqc"))]
-        if id == SUITE_POST_LATTICE || id == SUITE_POST_LATTICE_DUAL {
+        if id == SUITE_POST_LATTICE
+            || id == SUITE_POST_LATTICE_DUAL
+            || id == SUITE_POST_LATTICE_DECAF448_DUAL
+        {
             return Err(SuiteError::new(
                 "suite requires the `hqc` feature, which is not enabled",
             ));
         }
-        if known {
-            Ok(Self { id })
-        } else {
-            Err(SuiteError::new(format!("unknown suite id {id:#06x}")))
+        match id {
+            #[cfg(feature = "hqc")]
+            SUITE_POST_LATTICE_DECAF448_DUAL => Ok(Self::PostLatticeDecaf448Dual),
+            #[cfg(feature = "hqc")]
+            SUITE_POST_LATTICE_DUAL => Ok(Self::PostLatticeDual),
+            #[cfg(feature = "hqc")]
+            SUITE_POST_LATTICE => Ok(Self::PostLattice),
+            #[cfg(feature = "ml-kem")]
+            SUITE_TRI_HYBRID => Ok(Self::TriHybrid),
+            #[cfg(feature = "ml-kem")]
+            SUITE_X25519_MLKEM768 => Ok(Self::X25519MlKem768),
+            SUITE_X25519_SNTRUP761 => Ok(Self::X25519Sntrup761),
+            _ => Err(SuiteError::new(format!("unknown suite id {id:#06x}"))),
         }
+    }
+
+    /// Boxes this suite as a dynamically dispatched [`CryptoSuite`].
+    #[must_use]
+    pub fn into_arc(self) -> Arc<dyn CryptoSuite> {
+        Arc::new(self)
     }
 }
 
-impl Default for SdkSuite {
+impl Default for Suite {
     fn default() -> Self {
         Self::preferred()
+    }
+}
+
+impl fmt::Display for Suite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({:#06x})", self.name(), self.id())
+    }
+}
+
+impl From<Suite> for Arc<dyn CryptoSuite> {
+    fn from(suite: Suite) -> Self {
+        suite.into_arc()
     }
 }
 
@@ -208,6 +242,9 @@ fn leg_kinds_for(id: u16) -> &'static [LegKind] {
         SUITE_POST_LATTICE | SUITE_POST_LATTICE_DUAL => {
             &[LegKind::X25519, LegKind::NtruPrime761, LegKind::Hqc128]
         }
+        SUITE_POST_LATTICE_DECAF448_DUAL => {
+            &[LegKind::Decaf448, LegKind::NtruPrime761, LegKind::Hqc128]
+        }
         _ => &[],
     }
 }
@@ -216,6 +253,8 @@ fn leg_kinds_for(id: u16) -> &'static [LegKind] {
 fn leg_sizes(kind: LegKind) -> (usize, usize, usize) {
     match kind {
         LegKind::X25519 => (32, 32, 32),
+        // Opaque secret key caches `scalar (56 B) || pk (56 B)` so decaps avoids recomputing `scalar * G`.
+        LegKind::Decaf448 => (DECAF448_PK_SIZE, DECAF448_PK_SIZE * 2, DECAF448_PK_SIZE),
         LegKind::NtruPrime761 => (ntru::PK_SIZE, ntru::SK_SIZE, ntru::CT_SIZE),
         LegKind::MlKem768 => mlkem_leg_sizes(),
         LegKind::Hqc128 => hqc128_leg_sizes(),
@@ -233,6 +272,11 @@ fn sizes_for(id: u16) -> WireSizes {
         kem_sk += sk;
         kem_ct += ct;
     }
+    let (classical_sign_pk, classical_sign_sig) = if id == SUITE_POST_LATTICE_DECAF448_DUAL {
+        (ED448_PK_SIZE, ED448_SIG_SIZE)
+    } else {
+        (32, 64)
+    };
     WireSizes {
         leg_count: legs.len(),
         kem_pk,
@@ -243,9 +287,9 @@ fn sizes_for(id: u16) -> WireSizes {
         aead_key: 32,
         aead_nonce: 24,
         aead_tag: 32,
-        sign_pk_max: 32 + falcon_sizes::PUBLIC_KEY,
-        // Encoded hybrid signature = u32 falcon-length ‖ falcon ‖ ed25519(64).
-        sign_sig_max: 4 + falcon_sizes::SIGNATURE_MAX + 64,
+        sign_pk_max: classical_sign_pk + falcon_sizes::PUBLIC_KEY,
+        // Encoded hybrid signature = u32 falcon-length ‖ falcon ‖ classical_sig.
+        sign_sig_max: 4 + falcon_sizes::SIGNATURE_MAX + classical_sign_sig,
     }
 }
 
@@ -293,6 +337,19 @@ fn take<const N: usize>(buf: &[u8], off: &mut usize) -> Result<[u8; N], KemError
         .map_err(|_| KemError::new("bad slice length"))?;
     *off = end;
     Ok(arr)
+}
+
+/// Domain-compress the 56-byte canonical `decaf448` DH output into a 32-byte
+/// `SharedSecret`, binding both canonical 56-byte endpoints (`eph_pk`, `static_pk`).
+fn decaf448_derive_shared(
+    dh_bytes: &[u8; DECAF448_PK_SIZE],
+    eph_pk: &[u8; DECAF448_PK_SIZE],
+    static_pk: &[u8; DECAF448_PK_SIZE],
+) -> Result<SharedSecret, KemError> {
+    let mut out = [0u8; 32];
+    let info = vallum_crypto::frame(&[eph_pk, static_pk]);
+    hkdf_sha3_256(dh_bytes, Some(b"vallum/decaf448/ss/v1"), &info, &mut out).map_err(kem_err)?;
+    Ok(SharedSecret::new(out))
 }
 
 // ── ML-KEM leg (feature-gated) ───────────────────────────────────────
@@ -530,17 +587,17 @@ fn dual_kdf(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), 
 
 // ── the suite impl ───────────────────────────────────────────────────
 
-impl CryptoSuite for SdkSuite {
+impl CryptoSuite for Suite {
     fn suite_id(&self) -> u16 {
-        self.id
+        self.id()
     }
 
     fn sizes(&self) -> WireSizes {
-        sizes_for(self.id)
+        sizes_for(self.id())
     }
 
     fn leg_kinds(&self) -> &'static [LegKind] {
-        leg_kinds_for(self.id)
+        leg_kinds_for(self.id())
     }
 
     fn kem_keygen(
@@ -560,6 +617,16 @@ impl CryptoSuite for SdkSuite {
                     let kp = X25519KeyPair::from_secret_key(&scalar).map_err(kem_err)?;
                     pk.extend_from_slice(kp.public_key().as_bytes());
                     sk.extend_from_slice(&scalar);
+                }
+                LegKind::Decaf448 => {
+                    let mut wide = [0u8; DECAF448_UNIFORM_SIZE];
+                    derive(seed, role, i, &mut wide)?;
+                    let kp_res = Decaf448KeyPair::from_wide_bytes(&wide);
+                    vallum_crypto::scrub(&mut wide);
+                    let kp = kp_res.map_err(kem_err)?;
+                    pk.extend_from_slice(kp.public_key().as_bytes());
+                    sk.extend_from_slice(&kp.secret_key_bytes());
+                    sk.extend_from_slice(kp.public_key().as_bytes());
                 }
                 LegKind::NtruPrime761 => {
                     let mut sub = [0u8; 32];
@@ -596,6 +663,23 @@ impl CryptoSuite for SdkSuite {
                     let ss = eph.diffie_hellman(&peer).map_err(kem_err)?;
                     ciphertext.extend_from_slice(eph.public_key().as_bytes());
                     shared_secrets.push(SharedSecret::new(*ss.as_bytes()));
+                }
+                LegKind::Decaf448 => {
+                    let peer_bytes: [u8; DECAF448_PK_SIZE] = take(bytes, &mut off)?;
+                    let peer = Decaf448PublicKey::from_bytes(peer_bytes).map_err(kem_err)?;
+                    let mut wide = [0u8; DECAF448_UNIFORM_SIZE];
+                    encaps_derive(randomness, i, &mut wide)?;
+                    let eph_res = Decaf448KeyPair::from_wide_bytes(&wide);
+                    vallum_crypto::scrub(&mut wide);
+                    let eph = eph_res.map_err(kem_err)?;
+                    let ss = eph.diffie_hellman(&peer).map_err(kem_err)?;
+                    let eph_pk = *eph.public_key().as_bytes();
+                    ciphertext.extend_from_slice(&eph_pk);
+                    shared_secrets.push(decaf448_derive_shared(
+                        ss.as_bytes(),
+                        &eph_pk,
+                        &peer_bytes,
+                    )?);
                 }
                 LegKind::NtruPrime761 => {
                     let public: NtruPublic = take(bytes, &mut off)?;
@@ -659,6 +743,26 @@ impl CryptoSuite for SdkSuite {
                     let ss = kp.diffie_hellman(&peer).map_err(kem_err)?;
                     out.push(SharedSecret::new(*ss.as_bytes()));
                 }
+                LegKind::Decaf448 => {
+                    let scalar_bytes: [u8; DECAF448_PK_SIZE] = take(sk_bytes, &mut sk_off)?;
+                    let own_pk: [u8; DECAF448_PK_SIZE] = take(sk_bytes, &mut sk_off)?;
+                    let ct_bytes: [u8; DECAF448_PK_SIZE] = take(ciphertext, &mut ct_off)?;
+                    let scalar =
+                        Decaf448Scalar::from_canonical_bytes(&scalar_bytes).map_err(kem_err)?;
+                    let eph_pt = Decaf448PublicKey::from_bytes(ct_bytes)
+                        .map_err(kem_err)?
+                        .to_point()
+                        .map_err(kem_err)?;
+                    let shared = eph_pt.mul_scalar(&scalar);
+                    if shared.is_identity() {
+                        return Err(KemError::new("decaf448 shared secret is identity"));
+                    }
+                    out.push(decaf448_derive_shared(
+                        &shared.to_bytes(),
+                        &ct_bytes,
+                        &own_pk,
+                    )?);
+                }
                 LegKind::NtruPrime761 => {
                     let secret: NtruSecret = take(sk_bytes, &mut sk_off)?;
                     let ct_arr: NtruCiphertext = take(ciphertext, &mut ct_off)?;
@@ -690,7 +794,7 @@ impl CryptoSuite for SdkSuite {
         out: &mut [u8],
     ) -> Result<(), KdfError> {
         #[cfg(feature = "hqc")]
-        if self.id == SUITE_POST_LATTICE_DUAL {
+        if self.id() == SUITE_POST_LATTICE_DUAL || self.id() == SUITE_POST_LATTICE_DECAF448_DUAL {
             return dual_kdf(salt, ikm, info, out);
         }
         self.kdf(salt, ikm, info, out)
@@ -727,6 +831,12 @@ impl CryptoSuite for SdkSuite {
     fn sign_keygen(&self, seed: &[u8; 32]) -> Result<(SignPublicKey, SignSecretKey), SigError> {
         let bundle =
             HybridSigningKeyBundle::from_seed_cached(seed, SIGN_DOMAIN).map_err(sig_err)?;
+        if self.id() == SUITE_POST_LATTICE_DECAF448_DUAL {
+            let mut pk = Vec::with_capacity(ED448_PK_SIZE + falcon_sizes::PUBLIC_KEY);
+            pk.extend_from_slice(&bundle.ed448_pk().to_bytes());
+            pk.extend_from_slice(bundle.falcon1024_pk().as_bytes());
+            return Ok((SignPublicKey::new(pk), SignSecretKey::new(bundle)));
+        }
         let mut pk = Vec::with_capacity(32 + falcon_sizes::PUBLIC_KEY);
         pk.extend_from_slice(&bundle.ed25519_pk().to_bytes());
         pk.extend_from_slice(bundle.falcon1024_pk().as_bytes());
@@ -737,15 +847,37 @@ impl CryptoSuite for SdkSuite {
         let bundle = sk
             .downcast_ref::<Arc<HybridSigningKeyBundle>>()
             .ok_or_else(|| SigError::new("signing key is not an SDK bundle"))?;
-        let sig = bundle.sign_hybrid(msg);
-        let wire = HybridSig::from_sig(&sig);
         let mut out = Vec::new();
+        if self.id() == SUITE_POST_LATTICE_DECAF448_DUAL {
+            let sig = bundle.try_sign_ed448_hybrid(msg).map_err(sig_err)?;
+            let wire = HybridEd448Sig::from_sig(&sig);
+            wire.encode(&mut out).map_err(sig_err)?;
+            return Ok(out);
+        }
+        let sig = bundle.try_sign_hybrid(msg).map_err(sig_err)?;
+        let wire = HybridSig::from_sig(&sig);
         wire.encode(&mut out).map_err(sig_err)?;
         Ok(out)
     }
 
     fn verify(&self, pk: &SignPublicKey, msg: &[u8], sig: &[u8]) -> bool {
         let bytes = pk.as_bytes();
+        if self.id() == SUITE_POST_LATTICE_DECAF448_DUAL {
+            let Some((ed, falcon)) = bytes.split_at_checked(ED448_PK_SIZE) else {
+                return false;
+            };
+            let Ok(ed_arr) = <[u8; ED448_PK_SIZE]>::try_from(ed) else {
+                return false;
+            };
+            let mut pos = 0usize;
+            let Ok(wire) = HybridEd448Sig::decode(sig, &mut pos) else {
+                return false;
+            };
+            if pos != sig.len() {
+                return false;
+            }
+            return wire.verify(&ed_arr, falcon, msg).is_ok();
+        }
         let Some((ed, falcon)) = bytes.split_at_checked(32) else {
             return false;
         };

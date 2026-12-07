@@ -53,6 +53,8 @@ pub enum KemRole {
 pub enum LegKind {
     /// X25519 (RFC 7748).
     X25519,
+    /// decaf448 (RFC 9496).
+    Decaf448,
     /// sntrup761 (NTRU Prime).
     NtruPrime761,
     /// ML-KEM-768 (FIPS 203).

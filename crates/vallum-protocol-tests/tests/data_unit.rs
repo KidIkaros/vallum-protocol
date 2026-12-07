@@ -6,7 +6,7 @@ use vallum_core::wire::MessageHeader;
 use vallum_core::wire::{tag, Message, MessageBuilder, MessageType, HEADER_LEN, PROTOCOL_VERSION};
 use vallum_core::{DataError, Role, SessionKeys, COUNTER_SIZE, NONCE_PREFIX_SIZE};
 use vallum_crypto::{CryptoSuite, SharedSecret};
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const OWN: u32 = 0x1111_1111;
 const PEER: u32 = 0x2222_2222;
@@ -30,8 +30,8 @@ fn session(transcript: [u8; 32], key: [u8; 32]) -> SessionKeys {
 /// `a` is the initiator: its own index is [`OWN`] and the peer's is [`PEER`].
 /// `b` is the responder, so its own index is [`PEER`] and its peer's is
 /// [`OWN`] — which is exactly what makes `a`'s packets addressable by `b`.
-fn pair() -> (SdkSuite, Sender, Receiver, Sender, Receiver) {
-    let suite = SdkSuite::tri_hybrid();
+fn pair() -> (Suite, Sender, Receiver, Sender, Receiver) {
+    let suite = Suite::TriHybrid;
 
     let a = session([7u8; 32], [9u8; 32]);
     let mut b = session([7u8; 32], [9u8; 32]);

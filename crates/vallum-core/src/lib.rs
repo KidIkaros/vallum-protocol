@@ -93,8 +93,8 @@
 //!
 //! ## Segmentation (P6.7)
 //!
-//! [`vallum_tunnel::segment`](https://github.com/KidIkaros/vallum-protocol)
-//! is the envelope in `vallum-tunnel` that keeps a message off the IP fragment
+//! [`vallum_carrier::segment`](https://github.com/KidIkaros/vallum-protocol)
+//! is the envelope in `vallum-carrier` that keeps a message off the IP fragment
 //! path. A tri-hybrid `InitHello` is 4 609 bytes — four IP fragments, and a NAT
 //! cannot translate fragments that carry no transport header, so a fragmented
 //! handshake is a handshake a NAT silently drops. A message larger than the
@@ -128,7 +128,10 @@ pub use handshake::{
     responder_process_init, responder_process_init_with_psk, verify_resp_tag, InitHelloInfo,
     InitiatorState, ResponderState, SessionKeys, PEER_HINT_SIZE, RESP_TAG_SIZE,
 };
-pub use identity::{IdentityDocument, PeerIdentity, SigningIdentity, StaticIdentity, Validity};
+pub use identity::{
+    IdentityDocument, PeerIdentity, PublicLineError, SigningIdentity, StaticIdentity, Validity,
+    PUBLIC_LINE_TAG,
+};
 pub use keys::{DataKeys, Role, COUNTER_SIZE, DATA_KEY_SIZE, NONCE_PREFIX_SIZE, NONCE_SIZE};
 pub use replay::{ReplayFilter, REPLAY_WINDOW};
 pub use session::{Session, RETAIN_PREVIOUS_EPOCH_MS};
@@ -154,6 +157,3 @@ pub(crate) fn scrub(buf: &mut [u8]) {
     }
     core::hint::black_box(buf);
 }
-
-mod prefix;
-pub use prefix::Prefix;

@@ -33,7 +33,7 @@
 //! use std::sync::Arc;
 //! use vallum_core::identity::StaticIdentity;
 //! use vallum_core::Tai64n;
-//! use vallum_crypto_sdk::SdkSuite;
+//! use vallum_crypto_sdk::Suite;
 //! use vallum_tunnel::{Clock, Device, Randomness};
 //!
 //! struct DeterministicRng(u8);
@@ -43,7 +43,7 @@
 //!     }
 //! }
 //!
-//! let suite = Arc::new(SdkSuite::preferred());
+//! let suite = Arc::new(Suite::preferred());
 //! let identity = StaticIdentity::generate(&*suite, &[1u8; 32]).unwrap();
 //! let mut rng = DeterministicRng(0x42);
 //! let mut device = Device::new(suite, identity, Vec::new(), &mut rng, 0).unwrap();
@@ -56,27 +56,17 @@
 //!
 //! - [`device`] — the peer table, the handshake driver, and the data plane.
 //! - [`error`] — peer configuration and validation error types.
-//! - [`lwo`] — Lightweight Wire Obfuscation (LWO v2): zero-overhead header masking for UDP datagrams.
 //! - [`peer`] — the public peer configuration and its handle.
-//! - [`rng`] — the sans-IO caller-supplied [`Randomness`] trait.
 //! - [`routing`] — cryptokey routing: prefix membership and the two address
 //!   checks that keep a peer from speaking for a host it was not given.
-//! - [`segment`] — the envelope that keeps a large message off the IP fragment
-//!   path: splits outbound messages, reassembles inbound fragments.
-//! - [`ss`] — Shadowsocks-style committing AEAD datagram framing.
-//! - [`stream`] — length-prefix framing and HTTP-upgrade prelude for stream carriers (ADR-0026).
 
 #![forbid(unsafe_code)]
 
 pub mod device;
 pub mod error;
-pub mod lwo;
 pub mod peer;
-pub mod rng;
+mod prefix;
 pub mod routing;
-pub mod segment;
-pub mod ss;
-pub mod stream;
 
 pub use device::{
     Action, Clock, Device, Event, PeerStats, Refusal, MAX_INJECTION_BURST, MAX_QUEUED_BYTES,
@@ -84,10 +74,5 @@ pub use device::{
 };
 pub use error::ConfigError;
 pub use peer::{PeerConfig, PeerId};
-pub use rng::Randomness;
 pub use routing::{packet_destination, packet_source, AllowedIps, Prefix};
-pub use segment::{Segments, MAX_REASSEMBLIES};
-pub use stream::{
-    frame, unframe, upgrade_request, FrameError, FrameReader, FRAME_LEN_SIZE, MAX_FRAME,
-    MAX_HTTP_PRELUDE, UPGRADE_PATH, UPGRADE_RESPONSE,
-};
+pub use vallum_crypto::Randomness;

@@ -22,11 +22,20 @@ cargo test --workspace --doc
 
 echo "==> documentation build (RUSTDOCFLAGS=-D warnings)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc -p vallum-protocol --no-default-features --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc -p vallum-tokio --no-default-features --no-deps
 
-echo "==> vallum-protocol feature matrix"
+echo "==> vallum-protocol & crypto-sdk feature matrix"
+RUSTFLAGS="-D warnings" cargo check -p vallum-crypto-sdk --no-default-features
 RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features
-RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features sdk
-RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features sdk,os-rng
+cargo test -p vallum-protocol --no-default-features
+RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features origin-crypto
+RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features origin-crypto,os-rng
+RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features tunnel
+RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features carrier
+RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --all-features
+RUSTFLAGS="-D warnings" cargo check -p vallum-tokio --no-default-features
+cargo test -p vallum-tokio --no-default-features
 
 echo "==> runnable examples"
 cargo run --example handshake_channel -p vallum-protocol

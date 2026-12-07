@@ -62,6 +62,9 @@ use vallum_crypto::{
 use crate::error::HandshakeError;
 use crate::wire::{tag, Message, MessageBuilder, MessageHeader, MessageType, PROTOCOL_VERSION};
 
+/// The tag prefix on a pasteable public-identity line (`vallum1:<suite>:<kem>:<signing|->`).
+pub const PUBLIC_LINE_TAG: &str = "vallum1";
+
 /// Domain label for the responder's identity signature.
 #[cfg(feature = "test-internals")]
 pub const IDENTITY_RESP_DOMAIN: &[u8] = b"vallum/identity/resp/v1";
@@ -206,6 +209,12 @@ impl StaticIdentity {
             signing: self.signing.as_ref().map(|s| s.public.clone()),
         }
     }
+
+    /// Encode the public half of this identity as a pasteable `vallum1:` line.
+    #[must_use]
+    pub fn to_public_line(&self, suite_id: u16) -> String {
+        self.to_peer().to_public_line(suite_id)
+    }
 }
 
 /// The *expected* identity of a peer, from local configuration.
@@ -252,6 +261,148 @@ impl PeerIdentity {
     #[must_use]
     pub fn signing(&self) -> Option<&SignPublicKey> {
         self.signing.as_ref()
+    }
+
+    /// Encode this peer's public keys as one pasteable `vallum1:` line.
+    #[must_use]
+    pub fn to_public_line(&self, suite_id: u16) -> String {
+        let kem = hex_encode(self.kem.as_bytes());
+        let signing = self
+            .signing
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |pk| hex_encode(pk.as_bytes()));
+        format!("{PUBLIC_LINE_TAG}:{suite_id:04x}:{kem}:{signing}")
+    }
+
+    /// Decode a `vallum1:` public-identity line, returning `(suite_id, PeerIdentity)`.
+    ///
+    /// Whitespace anywhere in `text` is ignored so line-wrapped public lines
+    /// decode identically to single-line ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublicLineError`] if the tag, field count, suite ID, or hex keys
+    /// are malformed or empty.
+    pub fn from_public_line(text: &str) -> Result<(u16, Self), PublicLineError> {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let fields: Vec<&str> = compact.split(':').collect();
+        if fields.len() != 4 {
+            return Err(PublicLineError::WrongFieldCount {
+                found: fields.len(),
+            });
+        }
+        if fields[0] != PUBLIC_LINE_TAG {
+            return Err(PublicLineError::WrongTag {
+                found: fields[0].to_owned(),
+            });
+        }
+        let suite_str = fields[1];
+        if suite_str.is_empty()
+            || suite_str.len() > 4
+            || !suite_str.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(PublicLineError::InvalidSuite);
+        }
+        let suite_id =
+            u16::from_str_radix(suite_str, 16).map_err(|_| PublicLineError::InvalidSuite)?;
+        let kem_bytes = hex_decode(fields[2]).ok_or(PublicLineError::InvalidKemHex)?;
+        if kem_bytes.is_empty() {
+            return Err(PublicLineError::EmptyKem);
+        }
+        if fields[3] == "-" {
+            return Ok((suite_id, Self::kem_only(KemPublicKey::new(kem_bytes))));
+        }
+        let signing_bytes = hex_decode(fields[3]).ok_or(PublicLineError::InvalidSigningHex)?;
+        if signing_bytes.is_empty() {
+            return Err(PublicLineError::EmptySigning);
+        }
+        Ok((
+            suite_id,
+            Self::with_signing(
+                KemPublicKey::new(kem_bytes),
+                SignPublicKey::new(signing_bytes),
+            ),
+        ))
+    }
+}
+
+/// Errors returned by [`PeerIdentity::from_public_line`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PublicLineError {
+    /// Line did not contain 4 colon-separated fields.
+    WrongFieldCount {
+        /// Number of colon-separated fields found.
+        found: usize,
+    },
+    /// Leading tag did not match [`PUBLIC_LINE_TAG`].
+    WrongTag {
+        /// Tag value found before the first colon.
+        found: String,
+    },
+    /// Suite ID field was not a valid 1..=4 digit hex integer.
+    InvalidSuite,
+    /// KEM public key field was not valid even-length hex.
+    InvalidKemHex,
+    /// KEM public key field was empty.
+    EmptyKem,
+    /// Signing public key field was not valid even-length hex.
+    InvalidSigningHex,
+    /// Signing public key field was empty (use `-` when absent).
+    EmptySigning,
+}
+
+impl core::fmt::Display for PublicLineError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::WrongFieldCount { found } => write!(
+                f,
+                "public key line has {found} fields, expected 4 (`{PUBLIC_LINE_TAG}:<suite>:<kem>:<signing|->`)"
+            ),
+            Self::WrongTag { found } => {
+                write!(f, "expected tag `{PUBLIC_LINE_TAG}`, found `{found}`")
+            }
+            Self::InvalidSuite => write!(f, "public key suite field is not valid 16-bit hex"),
+            Self::InvalidKemHex => write!(f, "public key KEM field is not valid hex"),
+            Self::EmptyKem => write!(f, "public key KEM field is empty"),
+            Self::InvalidSigningHex => write!(f, "public key signing field is not valid hex"),
+            Self::EmptySigning => write!(f, "public key signing field is empty"),
+        }
+    }
+}
+
+impl std::error::Error for PublicLineError {}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(HEX[(b >> 4) as usize]));
+        out.push(char::from(HEX[(b & 0x0f) as usize]));
+    }
+    out
+}
+
+fn hex_decode(s: &str) -> Option<Vec<u8>> {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

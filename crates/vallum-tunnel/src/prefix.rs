@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! An IP prefix, as a value the whole workspace shares.
+//! An IP prefix used by cryptokey routing (`AllowedIps` and `PeerConfig`).
 //!
-//! This lives here rather than in the tunnel crate because it is a *value*: the
-//! supervisor needs it to compare an address against what an interface owns,
-//! and nothing about that is protocol-specific. Keeping it in `vallum-tunnel`
-//! made every consumer depend on the entire handshake and device stack to name
-//! a CIDR.
+//! `Prefix` lives in `vallum-tunnel` alongside Layer-3 routing policy so that
+//! `vallum-core` remains strictly a handshake and AEAD crate with zero IP or
+//! `ipnet` dependency.
 
 use std::fmt;
 use std::net::IpAddr;

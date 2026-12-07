@@ -19,7 +19,7 @@ use vallum_crypto::{
     LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
     KEM_ENCAPS_RANDOMNESS,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TIMESTAMP: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -36,12 +36,12 @@ fn peer(identity: &StaticIdentity) -> PeerIdentity {
 /// A suite wrapper that counts KEM operations, so a rejection can be shown to
 /// happen **before** the responder's expensive ops B/C.
 struct CountingSuite {
-    inner: SdkSuite,
+    inner: Suite,
     encaps: AtomicUsize,
 }
 
 impl CountingSuite {
-    fn new(inner: SdkSuite) -> Self {
+    fn new(inner: Suite) -> Self {
         Self {
             inner,
             encaps: AtomicUsize::new(0),
@@ -175,19 +175,22 @@ fn run(
     })
 }
 
-fn shipped_suites() -> Vec<SdkSuite> {
-    let mut suites = vec![SdkSuite::x25519_sntrup761()];
-    if let Ok(ml) = SdkSuite::from_id(0x0002) {
+fn shipped_suites() -> Vec<Suite> {
+    let mut suites = vec![Suite::X25519Sntrup761];
+    if let Ok(ml) = Suite::from_id(0x0002) {
         suites.push(ml);
     }
-    if let Ok(tri) = SdkSuite::from_id(0x0003) {
+    if let Ok(tri) = Suite::from_id(0x0003) {
         suites.push(tri);
     }
-    if let Ok(post) = SdkSuite::from_id(0x0004) {
+    if let Ok(post) = Suite::from_id(0x0004) {
         suites.push(post);
     }
-    if let Ok(dual) = SdkSuite::from_id(0x0006) {
+    if let Ok(dual) = Suite::from_id(0x0006) {
         suites.push(dual);
+    }
+    if let Ok(decaf) = Suite::from_id(0x0007) {
+        suites.push(decaf);
     }
     suites
 }
@@ -220,7 +223,7 @@ fn a_matching_psk_produces_the_same_keys() {
 
 #[test]
 fn a_mismatched_psk_fails_the_admission_tag() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let result = run(&suite, Some(&psk(0x01)), Some(&psk(0x02)));
     assert!(
         matches!(result, Err(HandshakeError::PskTag)),
@@ -230,7 +233,7 @@ fn a_mismatched_psk_fails_the_admission_tag() {
 
 #[test]
 fn a_one_sided_psk_fails_the_admission_tag() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     assert!(matches!(
         run(&suite, Some(&psk(0x03)), None),
         Err(HandshakeError::PskTag)
@@ -243,7 +246,7 @@ fn a_one_sided_psk_fails_the_admission_tag() {
 
 #[test]
 fn the_psk_never_appears_on_the_wire() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let key = psk(0xC7);
     let exchange = run(&suite, Some(&key), Some(&key)).expect("a matching PSK");
     for message in [&exchange.init_hello, &exchange.resp_hello] {
@@ -256,8 +259,8 @@ fn the_psk_never_appears_on_the_wire() {
 
 #[test]
 fn a_bad_tag_is_rejected_before_responder_encapsulation() {
-    let inner = SdkSuite::tri_hybrid();
-    let counting = CountingSuite::new(SdkSuite::tri_hybrid());
+    let inner = Suite::TriHybrid;
+    let counting = CountingSuite::new(Suite::TriHybrid);
     let initiator = StaticIdentity::generate(&inner, &[0x11; 32]).expect("initiator");
     let responder = StaticIdentity::generate(&inner, &[0x22; 32]).expect("responder");
 
@@ -295,7 +298,7 @@ fn a_bad_tag_is_rejected_before_responder_encapsulation() {
 fn the_psk_adds_an_admission_tag_to_init_hello() {
     // The default path is unchanged (the frozen interop vectors cover it); a
     // configured PSK adds the 32-byte tag and its 4-byte field header.
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let plain = run(&suite, None, None).expect("no PSK");
     let key = psk(0x5A);
     let with_psk = run(&suite, Some(&key), Some(&key)).expect("with PSK");

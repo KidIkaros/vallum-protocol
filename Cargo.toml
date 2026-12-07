@@ -7,6 +7,8 @@ members = [
     "crates/vallum-crypto-sdk",
     "crates/vallum-crypto-contract",
     "crates/vallum-tunnel",
+    "crates/vallum-carrier",
+    "crates/vallum-tokio",
     "crates/vallum-protocol-tests",
 ]
 
@@ -29,6 +31,7 @@ vallum-crypto = { path = "crates/vallum-crypto" }
 vallum-crypto-sdk = { path = "crates/vallum-crypto-sdk" }
 vallum-core = { path = "crates/vallum-core" }
 vallum-tunnel = { path = "crates/vallum-tunnel" }
+vallum-carrier = { path = "crates/vallum-carrier" }
 
 # The only non-Vallum dependencies of the protocol library crates: prefix
 # matching for cryptokey routing and optional OS randomness behind `os-rng`.
@@ -37,7 +40,7 @@ getrandom = "0.4"
 
 # The SDK is pinned to an exact git tag (never a floating version), so a bare
 # `git clone` of this repository builds cleanly.
-origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.10.1" }
+origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.14.0" }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

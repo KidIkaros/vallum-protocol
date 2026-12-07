@@ -22,7 +22,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-pub use vallum_core::Prefix;
+pub use crate::prefix::Prefix;
 
 /// The set of addresses one peer is responsible for.
 ///

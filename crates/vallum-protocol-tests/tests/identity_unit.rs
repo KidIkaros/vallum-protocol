@@ -7,10 +7,10 @@ use vallum_core::identity::{
 use vallum_core::wire::{tag, Message, MessageBuilder};
 use vallum_core::HandshakeError;
 use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
-fn suite() -> SdkSuite {
-    SdkSuite::tri_hybrid()
+fn suite() -> Suite {
+    Suite::TriHybrid
 }
 
 /// A wide window around `NOW`, so the tests are not clock-dependent.

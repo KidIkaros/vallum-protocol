@@ -26,7 +26,7 @@ use vallum_core::{
     responder_process_init, DataError, PeerIdentity, Role, Session, SessionKeys, StaticIdentity,
     RETAIN_PREVIOUS_EPOCH_MS,
 };
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const TS: [u8; 12] = [
     0x40, 0x00, 0x00, 0x00, 0x67, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78,
@@ -44,7 +44,7 @@ struct Pair {
 
 /// One full exchange with caller-chosen indices and randomness.
 fn handshake(
-    suite: &SdkSuite,
+    suite: &Suite,
     initiator: &StaticIdentity,
     responder: &StaticIdentity,
     i_idx: u32,
@@ -75,11 +75,7 @@ struct Established {
     keys: Pair,
 }
 
-fn establish(
-    suite: &SdkSuite,
-    initiator: &StaticIdentity,
-    responder: &StaticIdentity,
-) -> Established {
+fn establish(suite: &Suite, initiator: &StaticIdentity, responder: &StaticIdentity) -> Established {
     let keys = handshake(
         suite, initiator, responder, I_IDX, R_IDX, [0xA1; 32], [0xB1; 32],
     );
@@ -93,7 +89,7 @@ fn establish(
 }
 
 /// A second, independent handshake between the same two peers.
-fn rekey(suite: &SdkSuite, initiator: &StaticIdentity, responder: &StaticIdentity) -> Pair {
+fn rekey(suite: &Suite, initiator: &StaticIdentity, responder: &StaticIdentity) -> Pair {
     handshake(
         suite, initiator, responder, I_IDX2, R_IDX2, [0xA2; 32], [0xB2; 32],
     )
@@ -103,7 +99,7 @@ fn rekey(suite: &SdkSuite, initiator: &StaticIdentity, responder: &StaticIdentit
 
 #[test]
 fn both_ends_advance_to_the_same_epoch_and_talk() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 
@@ -150,7 +146,7 @@ fn both_ends_advance_to_the_same_epoch_and_talk() {
 
 #[test]
 fn many_epochs_stay_monotonic_and_separated() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 
@@ -189,7 +185,7 @@ fn many_epochs_stay_monotonic_and_separated() {
 
 #[test]
 fn no_epoch_from_the_old_root_opens_next_epoch_traffic() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 
@@ -238,7 +234,7 @@ fn no_epoch_from_the_old_root_opens_next_epoch_traffic() {
 
 #[test]
 fn a_compromised_epoch_does_not_yield_the_next_epoch_keys() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 
@@ -260,7 +256,7 @@ fn a_compromised_epoch_does_not_yield_the_next_epoch_keys() {
 
 #[test]
 fn the_same_handshake_keyed_at_two_epochs_does_not_cross_decrypt() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 
@@ -289,7 +285,7 @@ fn the_same_handshake_keyed_at_two_epochs_does_not_cross_decrypt() {
 
 #[test]
 fn stragglers_open_inside_the_window_and_are_erased_after_it() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 
@@ -340,7 +336,7 @@ fn stragglers_open_inside_the_window_and_are_erased_after_it() {
 
 #[test]
 fn retiring_the_previous_epoch_is_immediate() {
-    let suite = SdkSuite::tri_hybrid();
+    let suite = Suite::TriHybrid;
     let i_id = StaticIdentity::generate(&suite, &[0x11; 32]).expect("identity");
     let r_id = StaticIdentity::generate(&suite, &[0x22; 32]).expect("identity");
 

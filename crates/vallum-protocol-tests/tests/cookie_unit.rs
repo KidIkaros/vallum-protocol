@@ -6,13 +6,13 @@ use vallum_core::wire::{
 };
 use vallum_core::{HandshakeError, NONCE_SIZE};
 use vallum_crypto::CryptoSuite;
-use vallum_crypto_sdk::SdkSuite;
+use vallum_crypto_sdk::Suite;
 
 const PK: &[u8] = b"a responder static public key";
 const MSG: &[u8] = b"an InitHello with the cookie fields removed";
 
-fn suite() -> SdkSuite {
-    SdkSuite::tri_hybrid()
+fn suite() -> Suite {
+    Suite::TriHybrid
 }
 
 #[test]
