@@ -18,7 +18,7 @@ use crate::keys::NONCE_SIZE;
 /// Eight bytes is a birthday bound of 2^32 peers and a negligible false-match
 /// rate for any real deployment, while adding only 44 bytes to `InitHello`. A
 /// hint is never *trusted* — the transport resolves it to a configured peer and
-/// [`responder_accept`] checks the two agree — so a collision costs one wasted
+/// [`crate::handshake::responder_accept`] checks the two agree — so a collision costs one wasted
 /// attempt, not a wrong session.
 pub const PEER_HINT_SIZE: usize = 8;
 

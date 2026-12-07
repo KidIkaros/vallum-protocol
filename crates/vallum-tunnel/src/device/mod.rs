@@ -31,7 +31,7 @@
 //!    reply and nothing else.
 //! 2. **The peer hint resolves; it never authenticates.** A hint is sealed but
 //!    forgeable by anyone who knows our public key, so it *selects* a peer and
-//!    [`responder_accept`] then *checks* it. A forged hint cannot produce a
+//!    [`vallum_core::handshake::responder_accept`] then *checks* it. A forged hint cannot produce a
 //!    session under the wrong peer; it fails at the initiator's confirmation.
 //! 3. **A timestamp is checked on arrival and committed only after the initiator
 //!    proves the key.** Committing early would turn one forged `InitHello` into a

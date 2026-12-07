@@ -93,12 +93,13 @@
 //!
 //! ## Segmentation (P6.7)
 //!
-//! [`segment`] is the envelope that keeps a message off the IP fragment path. A
-//! tri-hybrid `InitHello` is 4 609 bytes — four IP fragments, and a NAT cannot
-//! translate fragments that carry no transport header, so a fragmented
-//! handshake is a handshake a NAT silently drops. A message larger than
-//! segmentation envelope (in `vallum-tunnel`) is cut into fragments that are each a whole
-//! UDP datagram, and reassembled before the message layer sees it.
+//! [`vallum_tunnel::segment`](https://github.com/KidIkaros/vallum-protocol)
+//! is the envelope in `vallum-tunnel` that keeps a message off the IP fragment
+//! path. A tri-hybrid `InitHello` is 4 609 bytes — four IP fragments, and a NAT
+//! cannot translate fragments that carry no transport header, so a fragmented
+//! handshake is a handshake a NAT silently drops. A message larger than the
+//! segmentation envelope is cut into fragments that are each a whole UDP
+//! datagram and reassembled before the message layer sees it.
 //! See `docs/proof/segment.md`.
 
 #![forbid(unsafe_code)]

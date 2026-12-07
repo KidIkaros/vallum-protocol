@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/vallum-protocol",
     "crates/vallum-core",
     "crates/vallum-crypto",
     "crates/vallum-crypto-sdk",
@@ -9,10 +10,11 @@ members = [
     "crates/vallum-protocol-tests",
 ]
 
-# Vallum is the protocol. Independent semver from the first day — the wire
-# format is the frozen contract (versioned and negotiated on the wire), and
-# this crate semver is the implementation's own line. Split from the VPN
-# product per docs/adr/0059 in the product repository.
+# Vallum is the standalone protocol repository: hybrid post-quantum AKE,
+# identity binding, committing AEAD transport, and sans-IO tunnel engine.
+# Independent semver from the first day — the wire format is the frozen
+# contract (versioned and negotiated on the wire), and crate semver is the
+# implementation's own line. See `docs/adr/0059-vallum-is-the-protocol-the-vpn-is-a-product.md`.
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
@@ -22,27 +24,27 @@ authors = ["Ikaros Digital", "Atomguard", "Vallum contributors"]
 repository = "https://github.com/KidIkaros/vallum-protocol"
 
 [workspace.dependencies]
+vallum-protocol = { path = "crates/vallum-protocol" }
 vallum-crypto = { path = "crates/vallum-crypto" }
 vallum-crypto-sdk = { path = "crates/vallum-crypto-sdk" }
 vallum-core = { path = "crates/vallum-core" }
 vallum-tunnel = { path = "crates/vallum-tunnel" }
 
-# The only non-Vallum dependency of a library crate: prefix matching for
-# cryptokey routing. Small, safe, and `no_std`-friendly; hand-rolling CIDR
-# matching in the code that decides *where a packet goes* is how routing bugs
-# become security bugs.
+# The only non-Vallum dependencies of the protocol library crates: prefix
+# matching for cryptokey routing and optional OS randomness behind `os-rng`.
 ipnet = "2.12"
+getrandom = "0.4"
 
 # The SDK is pinned to an exact git tag (never a floating version), so a bare
-# `git clone` of this repository builds without a sibling checkout.
+# `git clone` of this repository builds cleanly.
 origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.10.1" }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
-# Denied, not forbidden: `privileges::lock_memory` is the single justified
-# `unsafe` in the tree (mlockall has no safe wrapper) and allows it locally
-# with its own SAFETY note. `forbid` cannot be overridden, so this is `deny`.
-unsafe_code = "deny"
+unsafe_code = "forbid"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

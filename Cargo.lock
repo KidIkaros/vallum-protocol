@@ -1868,6 +1868,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vallum-protocol"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "vallum-core",
+ "vallum-crypto",
+ "vallum-crypto-sdk",
+ "vallum-tunnel",
+]
+
+[[package]]
 name = "vallum-protocol-tests"
 version = "0.1.0"
 dependencies = [

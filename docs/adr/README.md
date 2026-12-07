@@ -1,0 +1,15 @@
+# Protocol Architecture Decision Records
+
+These ADRs govern the **Vallum Protocol** crates and wire contracts preserved when separating the protocol from the downstream VPN product ([ADR-0059](0059-vallum-is-the-protocol-the-vpn-is-a-product.md)). Product-specific ADRs remain in the downstream VPN repository.
+
+| ADR | Title |
+|---|---|
+| [ADR-0019](0019-passive-side-reinitiates.md) | Passive side reinitiates stale sessions and epoch negotiation |
+| [ADR-0026](0026-censorship-resistance.md) | Censorship resistance: LWO masking, stream framing, and HTTP upgrade |
+| [ADR-0031](0031-stale-timestamp-scope.md) | Stale TAI64N timestamp rejection scope |
+| [ADR-0036](0036-rekey-spread.md) | Bounded jitter spread for rekey timing |
+| [ADR-0051](0051-post-lattice-suite-default.md) | Post-lattice KEM diversity (`sntrup761 + HQC-128`) |
+| [ADR-0053](0053-dual-kdf-suite-default.md) | Dual-KDF combiner as default suite (`0x0006`) |
+| [ADR-0054](0054-cryptographic-suite-freeze.md) | Cryptographic suite freeze surface |
+| [ADR-0057](0057-carrier-wire-overhead-and-the-auto-fanout-contract.md) | Carrier wire overhead and MTU budgets |
+| [ADR-0059](0059-vallum-is-the-protocol-the-vpn-is-a-product.md) | Vallum is the protocol; the VPN is a product built on it |

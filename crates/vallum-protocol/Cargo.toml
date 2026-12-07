@@ -1,0 +1,33 @@
+[package]
+name = "vallum-protocol"
+description = "Vallum: hybrid post-quantum authenticated key exchange and layer-3 tunnel protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["post-quantum", "cryptography", "handshake", "vpn", "tunnel"]
+categories = ["cryptography", "network-programming"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["sdk", "hqc", "ml-kem", "os-rng"]
+# Enables the built-in Origin Crypto SDK suites (`Suite`).
+sdk = ["dep:vallum-crypto-sdk"]
+# Enables HQC-128 post-lattice hybrid suites (0x0004, 0x0006).
+hqc = ["sdk", "vallum-crypto-sdk/hqc"]
+# Enables ML-KEM-768 suites (0x0002, 0x0003).
+ml-kem = ["sdk", "vallum-crypto-sdk/ml-kem"]
+# Enables `OsRng` and convenience `Identity::generate` / `Tunnel` APIs.
+os-rng = ["dep:getrandom"]
+
+[dependencies]
+vallum-crypto.workspace = true
+vallum-core.workspace = true
+vallum-tunnel.workspace = true
+vallum-crypto-sdk = { path = "../vallum-crypto-sdk", optional = true, default-features = false }
+getrandom = { workspace = true, optional = true }

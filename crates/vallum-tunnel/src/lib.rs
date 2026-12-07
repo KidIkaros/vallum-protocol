@@ -29,41 +29,42 @@
 //! negotiated: the peer table is policy, and a mismatch fails the handshake
 //! closed.
 //!
-//! ```
+//! ```rust
 //! use std::sync::Arc;
 //! use vallum_core::identity::StaticIdentity;
 //! use vallum_core::Tai64n;
+//! use vallum_crypto_sdk::SdkSuite;
 //! use vallum_tunnel::{Clock, Device, Randomness};
 //!
-//! // A caller-supplied suite and RNG: the tunnel depends on neither.
-//! # fn suite() -> Arc<dyn vallum_crypto::CryptoSuite> { unimplemented!() }
-//! struct Rng;
-//! impl Randomness for Rng {
+//! struct DeterministicRng(u8);
+//! impl Randomness for DeterministicRng {
 //!     fn fill(&mut self, out: &mut [u8]) {
-//!         out.fill(0x42);
+//!         out.fill(self.0);
 //!     }
 //! }
 //!
-//! # fn make(suite: Arc<dyn vallum_crypto::CryptoSuite>) -> Device {
+//! let suite = Arc::new(SdkSuite::preferred());
 //! let identity = StaticIdentity::generate(&*suite, &[1u8; 32]).unwrap();
-//! let mut device = Device::new(suite, identity, Vec::new(), &mut Rng, 0).unwrap();
-//! // ... add peers, then:
+//! let mut rng = DeterministicRng(0x42);
+//! let mut device = Device::new(suite, identity, Vec::new(), &mut rng, 0).unwrap();
 //! let clock = Clock::new(0, Tai64n::from_unix(0, 0));
-//! let _actions = device.poll(clock, &mut Rng);
-//! device
-//! # }
+//! let actions = device.poll(clock, &mut rng);
+//! assert!(actions.is_empty());
 //! ```
 //!
 //! # Modules
 //!
+//! - [`device`] — the peer table, the handshake driver, and the data plane.
+//! - [`error`] — peer configuration and validation error types.
+//! - [`lwo`] — Lightweight Wire Obfuscation (LWO v2): zero-overhead header masking for UDP datagrams.
+//! - [`peer`] — the public peer configuration and its handle.
+//! - [`rng`] — the sans-IO caller-supplied [`Randomness`] trait.
 //! - [`routing`] — cryptokey routing: prefix membership and the two address
 //!   checks that keep a peer from speaking for a host it was not given.
-//! - [`peer`] — the public peer configuration and its handle.
-//! - [`device`] — the peer table, the handshake driver, and the data plane.
 //! - [`segment`] — the envelope that keeps a large message off the IP fragment
 //!   path: splits outbound messages, reassembles inbound fragments.
-//! - [`stream`] — length-prefix framing, the one thing a stream carrier needs
-//!   that a datagram carrier does not (ADR-0026).
+//! - [`ss`] — Shadowsocks-style committing AEAD datagram framing.
+//! - [`stream`] — length-prefix framing and HTTP-upgrade prelude for stream carriers (ADR-0026).
 
 #![forbid(unsafe_code)]
 

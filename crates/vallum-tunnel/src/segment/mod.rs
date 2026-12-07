@@ -3,7 +3,7 @@
 //! Application-layer segmentation: the envelope that keeps a handshake off the
 //! IP fragment path.
 //!
-//! [`wire`](crate::wire) caps a message at [`MAX_HANDSHAKE_MESSAGE`] and the
+//! [`vallum_core::wire`] caps a message at [`MAX_HANDSHAKE_MESSAGE`] and the
 //! tri-hybrid `InitHello` uses a third of that: 4 609 bytes. A UDP datagram that
 //! big is four IP fragments, and IP fragments that do not carry the transport
 //! header are not something a NAT can translate — a NAPT has no port to rewrite

@@ -69,7 +69,7 @@ pub fn resp_tag(
 /// the initiator state — a rebuild costs an ephemeral keygen and an op-A
 /// encapsulation, which is exactly the work the tag exists to deny an attacker
 /// who only observed our `InitHello`. `tag_key` comes from
-/// [`InitiatorState::resp_tag_key`].
+/// [`crate::handshake::InitiatorState::resp_tag_key`].
 ///
 /// A malformed message or a missing tag returns `false`: the caller treats it
 /// as a forged message, because nothing downstream would be reached either way.

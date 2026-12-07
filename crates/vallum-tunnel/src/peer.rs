@@ -59,14 +59,15 @@ impl fmt::Display for PeerId {
 /// Built with [`PeerConfig::new`] and the `with_*` setters, all of which are
 /// additive and cheap to chain:
 ///
-/// ```no_run
+/// ```rust
 /// use std::net::SocketAddr;
-/// use std::str::FromStr;
-/// use vallum_core::PeerIdentity;
+/// use vallum_core::identity::StaticIdentity;
+/// use vallum_crypto_sdk::SdkSuite;
 /// use vallum_tunnel::{PeerConfig, Prefix};
 ///
-/// # fn peer_identity() -> PeerIdentity { unimplemented!() }
-/// let config = PeerConfig::new("laptop", peer_identity())
+/// let suite = SdkSuite::preferred();
+/// let peer_id = StaticIdentity::generate(&suite, &[9u8; 32]).unwrap().to_peer();
+/// let config = PeerConfig::new("laptop", peer_id)
 ///     .with_allowed_ips(["10.0.0.2/32".parse::<Prefix>().unwrap()])
 ///     .with_endpoint(SocketAddr::from(([203, 0, 113, 7], 51820)));
 /// assert_eq!(config.name(), "laptop");

@@ -244,7 +244,7 @@ impl Segments {
     /// A message that fits [`Segments::budget_for`] for `destination` is
     /// returned unchanged, as one datagram. A larger one is cut into fragments
     /// sharing one freshly drawn
-    /// [`message_id`](vallum_core::super::Fragment::message_id).
+    /// [`Fragment::message_id`](crate::segment::Fragment::message_id).
     ///
     /// The id is drawn per call, so a retransmission is a new id and a fresh
     /// reassembly on the far side. That is deliberate: the far side would

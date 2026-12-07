@@ -4,7 +4,7 @@
 //!
 //! The `origin-crypto-sdk` adapter for Vallum's [`CryptoSuite`] boundary.
 //!
-//! This is the *only* crate in the product that names an SDK type. Everything
+//! This is the *only* crate in this workspace that names an SDK type. Everything
 //! above the boundary sees [`vallum_crypto`] newtypes and byte slices. Replacing
 //! the SDK — including with the author's future from-scratch cryptography —
 //! means adding a sibling adapter crate and a suite id; no protocol code moves.
@@ -37,7 +37,9 @@ use std::sync::Arc;
 
 use origin_crypto_sdk::chacha20_blake3::ChaCha20Blake3;
 use origin_crypto_sdk::drbg::ChaCha20Rng;
-use origin_crypto_sdk::kdf::hkdf::{hkdf_blake3, hkdf_sha3_256, hkdf_sha3_512};
+use origin_crypto_sdk::kdf::hkdf::hkdf_sha3_256;
+#[cfg(feature = "hqc")]
+use origin_crypto_sdk::kdf::hkdf::{hkdf_blake3, hkdf_sha3_512};
 use origin_crypto_sdk::pqc::falcon1024::sizes as falcon_sizes;
 use origin_crypto_sdk::pqc::ntru_prime::{
     constants as ntru, Ciphertext as NtruCiphertext, NtruPrime, PrivateKey as NtruSecret,
@@ -58,7 +60,7 @@ use vallum_crypto::{
 pub const SUITE_X25519_SNTRUP761: u16 = 0x0001;
 /// Suite id: `X25519 + ML-KEM-768`.
 pub const SUITE_X25519_MLKEM768: u16 = 0x0002;
-/// Suite id: `X25519 + sntrup761 + ML-KEM-768` (default).
+/// Suite id: `X25519 + sntrup761 + ML-KEM-768` (legacy floor).
 pub const SUITE_TRI_HYBRID: u16 = 0x0003;
 /// Suite id: `X25519 + sntrup761 + HQC-128` (post-lattice code+lattice hedge).
 pub const SUITE_POST_LATTICE: u16 = 0x0004;
@@ -83,6 +85,42 @@ pub struct SdkSuite {
 }
 
 impl SdkSuite {
+    /// Returns the preferred suite enabled by the current feature flags.
+    #[must_use]
+    pub fn preferred() -> Self {
+        #[cfg(feature = "hqc")]
+        {
+            Self::post_lattice_dual()
+        }
+        #[cfg(all(not(feature = "hqc"), feature = "ml-kem"))]
+        {
+            Self::tri_hybrid()
+        }
+        #[cfg(all(not(feature = "hqc"), not(feature = "ml-kem")))]
+        {
+            Self::x25519_sntrup761()
+        }
+    }
+
+    /// Returns the 16-bit wire suite identifier.
+    #[must_use]
+    pub const fn id(&self) -> u16 {
+        self.id
+    }
+
+    /// Returns a human-readable identifier for this suite.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self.id {
+            SUITE_X25519_SNTRUP761 => "x25519-sntrup761",
+            SUITE_X25519_MLKEM768 => "x25519-mlkem768",
+            SUITE_TRI_HYBRID => "x25519-sntrup761-mlkem768",
+            SUITE_POST_LATTICE => "x25519-sntrup761-hqc128",
+            SUITE_POST_LATTICE_DUAL => "x25519-sntrup761-hqc128-dual",
+            _ => "unknown",
+        }
+    }
+
     /// The legacy tri-hybrid floor: `X25519 + sntrup761 + ML-KEM-768`.
     #[cfg(feature = "ml-kem")]
     pub fn tri_hybrid() -> Self {
@@ -153,6 +191,12 @@ impl SdkSuite {
         } else {
             Err(SuiteError::new(format!("unknown suite id {id:#06x}")))
         }
+    }
+}
+
+impl Default for SdkSuite {
+    fn default() -> Self {
+        Self::preferred()
     }
 }
 
