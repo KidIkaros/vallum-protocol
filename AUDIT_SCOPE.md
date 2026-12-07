@@ -1,6 +1,8 @@
-# External Audit Scope (`vallum-protocol` v0.1.0)
+# External Audit Scope (`vallum-protocol` v0.1.1)
 
-This document defines the code, cryptographic assumptions, fail-closed security invariants, formal artifacts, and verification commands for an independent security audit of the standalone **`vallum-protocol`** workspace (`v0.1.0`).
+This document defines the code, cryptographic assumptions, fail-closed security invariants, formal artifacts, measured SLOC scope, and verification commands for an independent security audit of **`vallum-protocol`** (`v0.1.1`) paired with **`origin-crypto-sdk`** (`v0.14.1` @ `efd4e2f`).
+
+For the complete two-repository Phase 1 Request for Proposal / scoping brief (including high-priority attack questions and out-of-scope boundaries), see [`docs/AUDITOR_RFP.md`](docs/AUDITOR_RFP.md) and [`OriginSDK/AUDIT_PACKAGE.md`](https://github.com/KidIkaros/OriginSDK/blob/v0.14.1/AUDIT_PACKAGE.md).
 
 ---
 
@@ -16,15 +18,16 @@ This document defines the code, cryptographic assumptions, fail-closed security 
 
 ## 2. In-Scope Crates
 
-| Crate | Path | Audit Focus |
-|---|---|---|
-| `vallum-crypto` | `crates/vallum-crypto` | `CryptoSuite` & `Randomness` traits, opaque redacting key newtypes, transcript/KDF length-prefixed framing (`frame`), KEM/AEAD/KDF/signature error types. |
-| `vallum-core` | `crates/vallum-core` | Seeded-deterministic 3-message AKE (`handshake`), MEX encapsulation randomness binding, op-A admission/response tags, key schedule & epoch confirmation, committing AEAD data plane (`data`), 2048-bit sliding-window replay filter (`replay`), `Session` epoch lifecycle, hybrid identity verification & `vallum1:` codec (`identity`), TLV wire codec (`wire`), timing state machine (`timer`), `Tai64n` anti-replay guard (`timestamp`), traffic-shaping state machines (`shaping`). |
-| `vallum-crypto-sdk` | `crates/vallum-crypto-sdk` | Single adapter crate mapping `Suite` (`0x0001`–`0x0004`, `0x0006`, opt-in `0x0007`, rejecting `0x0005`) to `origin-crypto-sdk` primitives; hybrid `Ed25519 + Falcon-1024` (`0x0001`–`0x0006`) and `Ed448 + Falcon-1024` (`0x0007`) AND-verification, dual-KDF combiner (`0x0006`, `0x0007`). |
-| `vallum-tunnel` | `crates/vallum-tunnel` | Multi-peer sans-IO state machine (`Device`), L3 cryptokey routing (`Prefix`, `AllowedIps`), handshake cookie admission (`cookie`), `ConfigError` mutation safety. |
-| `vallum-carrier` | `crates/vallum-carrier` | Pure buffer/stream framing & obfuscation codecs: UDP `segment` reassembly caps, `stream` 2-byte length prefix & HTTP/1.1 Upgrade prelude, `lwo` v2 masking/jitter, `ss` Shadowsocks AEAD envelope. |
-| `vallum-protocol` | `crates/vallum-protocol` | Public facade (`Channel`, `Initiator`, `Responder`, `HandshakeConfig`, `HostRuntime`, `SystemClock`, `OsRng`, `sans_io`), error classification (`Error::code()`), OS entropy/clock error propagation. |
-| `vallum-tokio` | `crates/vallum-tokio` | Thin async transport adapter (`VallumStream`, `PendingAccept`, `StreamError`) composing `Channel` + `vallum_protocol::carrier::stream` (`AsyncRead`/`AsyncWrite` chunking, EOF boundary checks). |
+| Crate | Path | Non-Test SLOC (Total Lines) | Audit Focus |
+|---|---|---|---|
+| `vallum-crypto` | `crates/vallum-crypto` | 665 (681) | `CryptoSuite` & `Randomness` traits, opaque redacting key newtypes, transcript/KDF length-prefixed framing (`frame`), KEM/AEAD/KDF/signature error types. |
+| `vallum-core` | `crates/vallum-core` | 6,676 (7,859) | Seeded-deterministic 3-message AKE (`handshake`), MEX encapsulation randomness binding, op-A admission/response tags, key schedule & epoch confirmation, committing AEAD data plane (`data`), 2048-bit sliding-window replay filter (`replay`), `Session` epoch lifecycle, hybrid identity verification & `vallum1:` codec (`identity`), TLV wire codec (`wire`), timing state machine (`timer`), `Tai64n` anti-replay guard (`timestamp`), traffic-shaping state machines (`shaping`). |
+| `vallum-crypto-sdk` | `crates/vallum-crypto-sdk` | 896 (896) | Single adapter crate mapping `Suite` (`0x0001`–`0x0004`, `0x0006`, opt-in `0x0007`, rejecting `0x0005`) to `origin-crypto-sdk` `v0.14.1` primitives; hybrid `Ed25519 + Falcon-1024` (`0x0001`–`0x0006`) and `Ed448 + Falcon-1024` (`0x0007`) AND-verification, dual-KDF combiner (`0x0006`, `0x0007`). |
+| `vallum-tunnel` | `crates/vallum-tunnel` | 2,710 (3,709) | Multi-peer sans-IO state machine (`Device`), L3 cryptokey routing (`Prefix`, `AllowedIps`), handshake cookie admission (`cookie`), `ConfigError` mutation safety. |
+| `vallum-carrier` | `crates/vallum-carrier` | 1,613 (2,832) | Pure buffer/stream framing & obfuscation codecs: UDP `segment` reassembly caps, `stream` 2-byte length prefix & HTTP/1.1 Upgrade prelude, `lwo` v2 masking/jitter, `ss` Shadowsocks AEAD envelope. |
+| `vallum-protocol` | `crates/vallum-protocol` | 1,254 (1,254) | Public facade (`Channel`, `Initiator`, `Responder`, `HandshakeConfig`, `HostRuntime`, `SystemClock`, `OsRng`, `sans_io`), error classification (`Error::code()`), OS entropy/clock error propagation. |
+| `vallum-tokio` | `crates/vallum-tokio` | 557 (557) | Thin async transport adapter (`VallumStream`, `PendingAccept`, `StreamError`) composing `Channel` + `vallum_protocol::carrier::stream` (`AsyncRead`/`AsyncWrite` chunking, EOF boundary checks). |
+| **Total `vallum-protocol`** | **7 crates (`crates/*/src`)** | **14,371 (17,788)** | Paired with 6,528 non-test SLOC in `OriginSDK v0.14.1` (3,439 SLOC combiners/`decaf448`/hybrid sigs + 3,089 SLOC `sntrup761`). |
 
 ---
 
@@ -68,10 +71,10 @@ This document defines the code, cryptographic assumptions, fail-closed security 
 
 ## 6. Verification Reproduction
 
-Run the complete local verification suite:
+Run the complete local verification and frozen-snapshot audit bundle check:
 
 ```bash
-bash scripts/verify.sh
+bash scripts/verify-audit-bundle.sh
 ```
 
-This checks formatting, `-D warnings` Clippy, all workspace unit/integration/proptest/KAT suites, doctests, strict rustdoc (`RUSTDOCFLAGS="-D warnings"`), minimum `--no-default-features` and feature-matrix builds for `vallum-crypto-sdk`, `vallum-protocol`, and `vallum-tokio`, and runnable examples.
+Or run only the workspace compile/test matrix via `bash scripts/verify.sh`. This checks formatting, `-D warnings` Clippy, all workspace unit/integration/proptest/KAT suites, doctests, strict rustdoc (`RUSTDOCFLAGS="-D warnings"`), minimum `--no-default-features` and feature-matrix builds for `vallum-crypto-sdk`, `vallum-protocol`, and `vallum-tokio`, runnable examples, `cargo audit`, and SHA-256 fingerprints for frozen audit artifacts.

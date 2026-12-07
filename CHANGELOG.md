@@ -4,6 +4,16 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
+## [0.1.1] - 2026-12-07
+
+### Changed & Hardened (Phase 5 Audit Freeze)
+
+- Bumped workspace version to `0.1.1` and pinned `origin-crypto-sdk` dependency to `v0.14.1` (`efd4e2f`).
+- Updated `Cargo.lock` (`serde_json >= 1.0.157`), clearing `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650` (`cargo audit` clean).
+- Fixed Rust 1.100 Clippy `chunks_exact_to_as_chunks` lints in `crates/vallum-core/src/identity.rs` and `crates/vallum-tokio/examples/bastion.rs`.
+- Added automated `cargo audit` supply-chain job to `.github/workflows/ci.yml`.
+- Added bounded two-repo Phase 1 auditor RFP (`docs/AUDITOR_RFP.md`), reconciled `AUDIT_SCOPE.md` with measured per-crate non-test SLOC counts, and added one-command reproducer `scripts/verify-audit-bundle.sh`.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

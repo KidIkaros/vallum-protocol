@@ -608,9 +608,9 @@ fn hex_decode(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
+    for &[hi_b, lo_b] in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
         out.push((hi << 4) | lo);
     }
     Some(out)
