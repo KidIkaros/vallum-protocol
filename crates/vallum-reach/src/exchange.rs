@@ -23,11 +23,11 @@ const STAGE_M2: u8 = 0x02;
 const STAGE_M3: u8 = 0x03;
 
 /// Maximum encoded size of any Reach handshake message.
-pub const MAX_REACH_MSG: usize = 16_384;
+pub const MAX_REACH_MSG: usize = 32_768;
 /// Maximum endpoint candidates advertised by a peer.
 pub const MAX_CANDIDATES: usize = 16;
 /// Maximum `vallum1:` public-key line length.
-pub const MAX_PUBLIC_LINE: usize = 8_192;
+pub const MAX_PUBLIC_LINE: usize = 16_384;
 
 const NONCE_LEN: usize = 24;
 

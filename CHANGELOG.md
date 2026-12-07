@@ -4,6 +4,11 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
+## [0.2.1] - 2026-12-07
+
+### Changed
+- **`vallum-reach`**: Increased `MAX_REACH_MSG` (`32_768`), `MAX_PUBLIC_LINE` (`16_384`), `MAX_MAILBOX_PAYLOAD` (`32_768`), and `MAX_MAILBOX_PACKET` (`33_000`) to accommodate Suite `0x0006` / `0x0007` dual-hybrid signed `vallum1:` public lines (~10.7 KB) and handshake frames without truncation.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

@@ -322,4 +322,68 @@ mod tests {
             vec!["10.7.0.1/32"]
         );
     }
+
+    #[test]
+    fn large_dual_hybrid_public_line_round_trip() {
+        let suite = Suite::PostLatticeDual;
+        let mut rng_a = DeterministicRng(7007);
+        let mut rng_b = DeterministicRng(8008);
+        let phrase = generate_phrase(&mut rng_a);
+        let win = epoch_window(1_733_600_000);
+        let slot = derive_phrase_slot(&suite, &phrase, win).expect("slot");
+
+        // Suite 0x0006/0x0007 signed vallum1: lines are ~10.7 KB (~11 KB)
+        let joiner_line = format!("vallum1:0x0006:{}", "a".repeat(11_000));
+        let offerer_line = format!("vallum1:0x0006:{}", "b".repeat(11_000));
+
+        let (offerer, m1) = ReachOfferer::start(&suite, &mut rng_a, &slot).expect("start");
+        let join_payload = JoinerPayload {
+            public_line: joiner_line.clone(),
+            candidates: vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10)),
+                45000,
+            )],
+            requested_capability: ReachCapability::MeshOnly {
+                subnet: "10.7.0.0/20".into(),
+            },
+            device_name: "laptop".into(),
+        };
+        let (joiner, m2) = ReachJoiner::accept_offer(&suite, &mut rng_b, &slot, &m1, &join_payload)
+            .expect("accept_offer");
+        assert!(m2.len() <= MAX_REACH_MSG);
+
+        let put_m2 = MailboxRequest::Put {
+            slot_id: slot.slot_id,
+            stage: 2,
+            payload: m2.clone(),
+        };
+        let enc_m2 = encode_mailbox_request(&put_m2).expect("encode put m2");
+        assert!(enc_m2.len() <= MAX_MAILBOX_PACKET);
+        assert_eq!(decode_mailbox_request(&enc_m2).expect("decode"), put_m2);
+
+        let (out_a, m3) = offerer
+            .accept_join(&suite, &mut rng_a, &m2, |_| {
+                Ok(OffererPayload {
+                    public_line: offerer_line.clone(),
+                    candidates: vec![SocketAddr::new(
+                        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
+                        51820,
+                    )],
+                    accepted_capability: ReachCapability::MeshOnly {
+                        subnet: "10.7.0.0/20".into(),
+                    },
+                    tunnel_cidr: "10.7.0.1/20".into(),
+                    peer_ip: "10.7.0.5".into(),
+                    suite_id: suite.suite_id(),
+                    relay_hint: None,
+                })
+            })
+            .expect("accept_join");
+        assert!(m3.len() <= MAX_REACH_MSG);
+
+        let out_b = joiner.finish(&suite, &m3).expect("finish");
+        assert_eq!(out_a.session_key, out_b.session_key);
+        assert_eq!(out_a.peer_public_line, joiner_line);
+        assert_eq!(out_b.peer_public_line, offerer_line);
+    }
 }

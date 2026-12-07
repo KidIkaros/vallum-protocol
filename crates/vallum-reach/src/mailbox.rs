@@ -8,9 +8,9 @@ const MAILBOX_MAGIC: &[u8; 4] = b"VRM1";
 const RELAY_MAGIC: &[u8; 4] = b"VRR1";
 
 /// Maximum encoded size of any mailbox datagram.
-pub const MAX_MAILBOX_PACKET: usize = 16_500;
+pub const MAX_MAILBOX_PACKET: usize = 33_000;
 /// Maximum payload carried in one mailbox slot stage.
-pub const MAX_MAILBOX_PAYLOAD: usize = 16_000;
+pub const MAX_MAILBOX_PAYLOAD: usize = 32_768;
 
 /// Request sent by a Reach peer to a blind rendezvous mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
