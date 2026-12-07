@@ -4,6 +4,17 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
+## [0.2.0] - 2026-12-07
+
+### Added
+
+- Isolated sans-IO **`vallum-reach`** crate (re-exported via `vallum_protocol::reach` behind `--features reach`, zero changes to `vallum-crypto`, `vallum-core`, or `vallum-tunnel`):
+  - `phrase`: 256-word pairing phrase generator/parser (`<1..=99>-<word1>-<word2>`) and rotating 10-minute blinded slot derivation for both 3-word pairing and ADR-0055 Own-Device Auto-Reach (`derive_auto_slot`).
+  - `exchange`: 3-message ephemeral hybrid PQ-KEM pairing state machine (`ReachOfferer` / `ReachJoiner`), visual `ConfirmationSpark`, and constant-time `VRP1` UDP hole-punch probe codecs.
+  - `capability`: ZTNA capability role offers (`Exit`, `MeshOnly`, `ServicePort`) and `compile_allowed_ips`.
+  - `dns`: Tier 3 PQConnect `_vallum.<domain>` TXT fingerprint formatting, parsing, and verification.
+  - `mailbox`: `VRM1` blind rendezvous and `VRR1` opaque UDP relay wire codecs.
+
 ## [0.1.1] - 2026-12-07
 
 ### Changed & Hardened (Phase 5 Audit Freeze)

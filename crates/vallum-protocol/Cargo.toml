@@ -28,12 +28,15 @@ os-rng = ["dep:getrandom"]
 tunnel = ["dep:vallum-tunnel"]
 # Enables carrier framing and obfuscation codecs (`segment`, `stream`, `lwo`, `ss`).
 carrier = ["dep:vallum-carrier"]
+# Enables sans-IO Vallum Reach discovery, pairing, capability, and relay codecs.
+reach = ["dep:vallum-reach"]
 
 [dependencies]
 vallum-crypto.workspace = true
 vallum-core.workspace = true
 vallum-tunnel = { path = "../vallum-tunnel", optional = true }
 vallum-carrier = { path = "../vallum-carrier", optional = true }
+vallum-reach = { path = "../vallum-reach", optional = true }
 vallum-crypto-sdk = { path = "../vallum-crypto-sdk", optional = true, default-features = false }
 getrandom = { workspace = true, optional = true }
 

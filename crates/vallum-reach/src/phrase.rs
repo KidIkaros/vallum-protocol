@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! 3-word Reach pairing phrases and rotating blinded rendezvous slots.
+
+use core::fmt;
+
+use vallum_crypto::{frame, scrub, CryptoSuite, Randomness};
+
+use crate::ReachError;
+
+/// Default blinded slot rotation window (10 minutes).
+pub const EPOCH_WINDOW_SECS: u64 = 600;
+
+/// Minimum numeric prefix for a human-entered Reach phrase.
+pub const MIN_CHANNEL: u8 = 1;
+/// Maximum numeric prefix for a human-entered Reach phrase.
+pub const MAX_CHANNEL: u8 = 99;
+
+/// Domain separation labels for slot and bootstrap key derivation.
+const SLOT_DOMAIN: &[u8] = b"vallum:reach:slot:v1";
+const KEY_DOMAIN: &[u8] = b"vallum:reach:key:v1";
+const AUTO_SLOT_DOMAIN: &[u8] = b"vallum:reach:auto:slot:v1";
+const AUTO_KEY_DOMAIN: &[u8] = b"vallum:reach:auto:key:v1";
+
+/// A human-spoken 3-token Reach phrase (`<channel>-<word1>-<word2>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachPhrase {
+    /// Channel number (`1..=99`).
+    pub channel: u8,
+    /// First dictionary word.
+    pub word1: &'static str,
+    /// Second dictionary word.
+    pub word2: &'static str,
+}
+
+impl fmt::Display for ReachPhrase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}-{}", self.channel, self.word1, self.word2)
+    }
+}
+
+/// Blinded mailbox address and pre-authenticated bootstrap key derived from a
+/// pairing phrase or ADR-0055 root vault secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SlotCredentials {
+    /// Unlinkable 32-byte mailbox identifier sent to the rendezvous server.
+    pub slot_id: [u8; 32],
+    /// Symmetric key used to authenticate and seal the ephemeral `M1`/`M2` preamble.
+    pub bootstrap_key: [u8; 32],
+}
+
+impl Drop for SlotCredentials {
+    fn drop(&mut self) {
+        scrub(&mut self.bootstrap_key);
+    }
+}
+
+impl fmt::Debug for SlotCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SlotCredentials")
+            .field("slot_id", &self.slot_id)
+            .field("bootstrap_key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Compute the epoch window bucket for a Unix timestamp (`unix_secs / 600`).
+pub const fn epoch_window(unix_secs: u64) -> u64 {
+    unix_secs / EPOCH_WINDOW_SECS
+}
+
+/// Sample a fresh `<1..=99>-<word1>-<word2>` pairing phrase (~22.6 bits + live PAKE/KEM).
+pub fn generate_phrase(rng: &mut dyn Randomness) -> ReachPhrase {
+    let mut raw = [0u8; 4];
+    rng.fill(&mut raw);
+    let channel = (raw[0] % MAX_CHANNEL) + MIN_CHANNEL;
+    let word1 = WORDLIST[raw[1] as usize];
+    let word2 = WORDLIST[raw[2] as usize];
+    scrub(&mut raw);
+    ReachPhrase {
+        channel,
+        word1,
+        word2,
+    }
+}
+
+/// Parse a user-entered pairing phrase (`42-amber-falcon` or whitespace trimmed).
+pub fn parse_phrase(input: &str) -> Result<ReachPhrase, ReachError> {
+    let trimmed = input.trim().to_ascii_lowercase();
+    let mut parts = trimmed.split('-');
+    let ch_str = parts
+        .next()
+        .ok_or(ReachError::InvalidPhrase("missing channel number"))?;
+    let w1 = parts
+        .next()
+        .ok_or(ReachError::InvalidPhrase("missing first word"))?;
+    let w2 = parts
+        .next()
+        .ok_or(ReachError::InvalidPhrase("missing second word"))?;
+    if parts.next().is_some() {
+        return Err(ReachError::InvalidPhrase("expected <num>-<word>-<word>"));
+    }
+    let channel: u8 = ch_str
+        .parse()
+        .map_err(|_| ReachError::InvalidPhrase("invalid channel number"))?;
+    if !(MIN_CHANNEL..=MAX_CHANNEL).contains(&channel) {
+        return Err(ReachError::InvalidPhrase("channel must be 1..=99"));
+    }
+    let word1 = lookup_word(w1).ok_or(ReachError::InvalidPhrase("unknown first word"))?;
+    let word2 = lookup_word(w2).ok_or(ReachError::InvalidPhrase("unknown second word"))?;
+    Ok(ReachPhrase {
+        channel,
+        word1,
+        word2,
+    })
+}
+
+/// Look up a single wordlist word by value (case-sensitive lowercase).
+pub fn lookup_word(word: &str) -> Option<&'static str> {
+    WORDLIST.iter().copied().find(|&w| w == word)
+}
+
+/// Derive a rotating blinded rendezvous slot and bootstrap key from a 3-word phrase.
+pub fn derive_phrase_slot(
+    suite: &dyn CryptoSuite,
+    phrase: &ReachPhrase,
+    window: u64,
+) -> Result<SlotCredentials, ReachError> {
+    let mut canonical = phrase.to_string().into_bytes();
+    let win_bytes = window.to_be_bytes();
+    let slot_input = frame(&[&canonical, &win_bytes]);
+    let slot_id = suite.hash(SLOT_DOMAIN, &slot_input);
+
+    let mut bootstrap_key = [0u8; 32];
+    let res = suite.kdf(&win_bytes, &canonical, KEY_DOMAIN, &mut bootstrap_key);
+    scrub(&mut canonical);
+    res?;
+    Ok(SlotCredentials {
+        slot_id,
+        bootstrap_key,
+    })
+}
+
+/// Derive a zero-prompt Own-Device Auto-Reach slot from an ADR-0055 32-byte root secret.
+pub fn derive_auto_slot(
+    suite: &dyn CryptoSuite,
+    root_secret: &[u8; 32],
+    window: u64,
+) -> Result<SlotCredentials, ReachError> {
+    let win_bytes = window.to_be_bytes();
+    let mut slot_id = [0u8; 32];
+    suite.kdf(&win_bytes, root_secret, AUTO_SLOT_DOMAIN, &mut slot_id)?;
+    let mut bootstrap_key = [0u8; 32];
+    suite.kdf(&win_bytes, root_secret, AUTO_KEY_DOMAIN, &mut bootstrap_key)?;
+    Ok(SlotCredentials {
+        slot_id,
+        bootstrap_key,
+    })
+}
+
+/// Look up a word by byte index (used for 2-word visual confirmation sparks).
+pub const fn word_at(idx: u8) -> &'static str {
+    WORDLIST[idx as usize]
+}
+
+/// 256 short, distinct, phonetically clear lowercase English nouns/adjectives.
+pub const WORDLIST: [&str; 256] = [
+    "acorn", "agate", "alder", "amber", "anchor", "anise", "anvil", "apple", "apron", "arch",
+    "arrow", "aspen", "aster", "atlas", "atoll", "attic", "aurora", "autumn", "badge", "basalt",
+    "basin", "beacon", "beech", "birch", "bison", "blade", "blaze", "bloom", "bluff", "board",
+    "bolt", "bough", "boulder", "bower", "brace", "braid", "bramble", "brass", "breeze", "brick",
+    "bridge", "brine", "brook", "brush", "bucket", "buckler", "bud", "bugle", "cairn", "canary",
+    "candle", "cannon", "canoe", "canopy", "canyon", "cape", "cardinal", "cargo", "carver",
+    "cascade", "castle", "cedar", "cellar", "chalk", "chapel", "charter", "chasm", "cherry",
+    "chestnut", "chime", "chisel", "cinder", "cipher", "citadel", "clay", "cliff", "cloak",
+    "clock", "clover", "cobalt", "cobble", "comet", "compass", "copper", "coral", "cord", "cork",
+    "cornet", "cougar", "cove", "cradle", "crane", "creek", "crest", "cricket", "crimson",
+    "crocus", "crown", "crystal", "current", "cypress", "dagger", "daisy", "damson", "dawn",
+    "delta", "depot", "desert", "dew", "diamond", "dinghy", "dock", "dolmen", "dolphin", "dome",
+    "dove", "dragon", "drift", "drum", "dune", "dusk", "eagle", "easel", "echo", "eddy", "elder",
+    "elm", "ember", "emerald", "enclave", "engine", "equinox", "ermine", "estuary", "ether",
+    "falcon", "fern", "ferry", "field", "fig", "finch", "fjord", "flame", "flannel", "flax",
+    "fleece", "flint", "float", "flora", "flute", "foothill", "forest", "forge", "fossil",
+    "fountain", "fox", "frame", "frost", "gable", "galley", "garden", "garnet", "gate", "gazebo",
+    "gecko", "geyser", "glacier", "glade", "glass", "glint", "globe", "granite", "grape", "gravel",
+    "grotto", "grove", "gull", "harbor", "harp", "harvest", "haven", "hawk", "hazel", "hearth",
+    "heather", "helix", "helm", "hemlock", "heron", "hickory", "hilltop", "hollow", "horizon",
+    "horn", "hound", "indigo", "inlet", "iris", "iron", "island", "ivory", "ivy", "jacket", "jade",
+    "jaguar", "jasper", "javelin", "jay", "jet", "juniper", "kayak", "keel", "kestrel", "kettle",
+    "key", "kiln", "kite", "knoll", "lagoon", "larch", "lark", "latch", "lantern", "laurel",
+    "lava", "leaf", "ledge", "lemon", "leopard", "lichen", "lilac", "linden", "linen", "linnet",
+    "lizard", "lock", "lodge", "loft", "loom", "lotus", "lumber", "lunar", "lute", "lynx", "lyre",
+    "magnet", "magpie", "maple", "meadow", "mesa", "mist", "moss", "myrtle", "nebula", "oak",
+    "olive",
+];

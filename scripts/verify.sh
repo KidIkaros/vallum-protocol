@@ -33,6 +33,7 @@ RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --f
 RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features origin-crypto,os-rng
 RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features tunnel
 RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features carrier
+RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --no-default-features --features origin-crypto,reach
 RUSTFLAGS="-D warnings" cargo check -p vallum-protocol --all-features
 RUSTFLAGS="-D warnings" cargo check -p vallum-tokio --no-default-features
 cargo test -p vallum-tokio --no-default-features

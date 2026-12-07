@@ -8,6 +8,7 @@ members = [
     "crates/vallum-crypto-contract",
     "crates/vallum-tunnel",
     "crates/vallum-carrier",
+    "crates/vallum-reach",
     "crates/vallum-tokio",
     "crates/vallum-protocol-tests",
 ]
@@ -18,7 +19,7 @@ members = [
 # contract (versioned and negotiated on the wire), and crate semver is the
 # implementation's own line. See `docs/adr/0059-vallum-is-the-protocol-the-vpn-is-a-product.md`.
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -32,6 +33,7 @@ vallum-crypto-sdk = { path = "crates/vallum-crypto-sdk" }
 vallum-core = { path = "crates/vallum-core" }
 vallum-tunnel = { path = "crates/vallum-tunnel" }
 vallum-carrier = { path = "crates/vallum-carrier" }
+vallum-reach = { path = "crates/vallum-reach" }
 
 # The only non-Vallum dependencies of the protocol library crates: prefix
 # matching for cryptokey routing and optional OS randomness behind `os-rng`.

@@ -103,6 +103,8 @@ pub mod runtime;
 
 #[cfg(feature = "carrier")]
 pub use vallum_carrier as carrier;
+#[cfg(feature = "reach")]
+pub use vallum_reach as reach;
 #[cfg(feature = "tunnel")]
 pub use vallum_tunnel as tunnel;
 
@@ -114,6 +116,8 @@ pub mod sans_io {
     pub use vallum_crypto as crypto;
     #[cfg(feature = "origin-crypto")]
     pub use vallum_crypto_sdk as crypto_sdk;
+    #[cfg(feature = "reach")]
+    pub use vallum_reach as reach;
     #[cfg(feature = "tunnel")]
     pub use vallum_tunnel as tunnel;
 }
