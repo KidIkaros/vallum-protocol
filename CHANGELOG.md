@@ -4,6 +4,12 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
+## [0.3.1] - 2026-12-08
+
+### Dependencies
+
+- Repinned `origin-crypto-sdk` to exact git tag `v0.15.1`, a documentation-only patch over `v0.15.0` that keeps the SDK's strict rustdoc CI green. No Vallum or CPace behavior changed.
+
 ## [0.3.0] - 2026-12-08
 
 ### Changed — VRC2 CPace Reach pairing

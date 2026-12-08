@@ -19,7 +19,7 @@ members = [
 # contract (versioned and negotiated on the wire), and crate semver is the
 # implementation's own line. See `docs/adr/0059-vallum-is-the-protocol-the-vpn-is-a-product.md`.
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -42,7 +42,7 @@ getrandom = "0.4"
 
 # The SDK is pinned to an exact git tag (never a floating version), so a bare
 # `git clone` of this repository builds cleanly.
-origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.15.0" }
+origin-crypto-sdk = { git = "https://github.com/KidIkaros/OriginSDK.git", tag = "v0.15.1" }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
