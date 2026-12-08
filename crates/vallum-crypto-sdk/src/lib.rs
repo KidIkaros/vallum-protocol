@@ -39,6 +39,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use origin_crypto_sdk::chacha20_blake3::ChaCha20Blake3;
+use origin_crypto_sdk::cpace::{scalar_from_le_bytes_mod_order, CPaceRole, CPaceSession};
 use origin_crypto_sdk::decaf448::{
     Decaf448KeyPair, Decaf448PublicKey, Decaf448Scalar, PUBLIC_KEY_SIZE as DECAF448_PK_SIZE,
     UNIFORM_BYTES_SIZE as DECAF448_UNIFORM_SIZE,
@@ -62,8 +63,9 @@ use origin_crypto_sdk::x25519::{X25519KeyPair, X25519PublicKey};
 
 use vallum_crypto::{
     AeadError, Ciphertext, CryptoSuite, Encapsulation, KdfError, KemError, KemPublicKey, KemRole,
-    KemSecretKey, LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, SuiteError,
-    WireSizes, KEM_ENCAPS_RANDOMNESS,
+    KemSecretKey, LegKind, PakeError, PakeGroup, PakeRole, PakeSession, PakeSessionKey,
+    SharedSecret, SigError, SignPublicKey, SignSecretKey, SuiteError, WireSizes,
+    KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS, PAKE_SESSION_KEY_SIZE,
 };
 
 /// Suite id: `X25519 + sntrup761`.
@@ -586,6 +588,57 @@ fn dual_kdf(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), 
 }
 
 // ── the suite impl ───────────────────────────────────────────────────
+
+struct SdkPakeSession(CPaceSession);
+
+impl PakeSession for SdkPakeSession {
+    fn public_share(&self) -> [u8; vallum_crypto::PAKE_SHARE_SIZE] {
+        self.0.public_share()
+    }
+
+    fn complete(
+        self: Box<Self>,
+        peer_share: &[u8; vallum_crypto::PAKE_SHARE_SIZE],
+        own_ad: &[u8],
+        peer_ad: &[u8],
+    ) -> Result<PakeSessionKey, PakeError> {
+        let key = self
+            .0
+            .complete(peer_share, own_ad, peer_ad)
+            .map_err(|e| PakeError::new(e.to_string()))?;
+        Ok(PakeSessionKey::new(*key.as_bytes()))
+    }
+}
+
+const _: () = assert!(PAKE_SESSION_KEY_SIZE == 64);
+
+impl PakeGroup for Suite {
+    fn pake_start(
+        &self,
+        role: PakeRole,
+        prs: &[u8],
+        ci: &[u8],
+        sid: &[u8],
+        randomness: &[u8; PAKE_RANDOMNESS],
+    ) -> Result<Box<dyn PakeSession>, PakeError> {
+        let mut sampled = *randomness;
+        // draft-irtf-cfrg-cpace-21 §8.3: decaf448 group_size_bits is 445;
+        // clear bits #446/#447 before little-endian scalar interpretation.
+        sampled[PAKE_RANDOMNESS - 1] &= 0x3f;
+        let scalar = scalar_from_le_bytes_mod_order(&sampled);
+        vallum_crypto::scrub(&mut sampled);
+        if scalar.is_zero() {
+            return Err(PakeError::new("CPace scalar sampling produced zero"));
+        }
+        let role = match role {
+            PakeRole::Initiator => CPaceRole::Initiator,
+            PakeRole::Responder => CPaceRole::Responder,
+        };
+        Ok(Box::new(SdkPakeSession(CPaceSession::start_with_scalar(
+            role, prs, ci, sid, &scalar,
+        ))))
+    }
+}
 
 impl CryptoSuite for Suite {
     fn suite_id(&self) -> u16 {

@@ -27,13 +27,17 @@
 //!    message, a tampered signature at *any* byte offset, a truncated or padded
 //!    signature, and a wrong key. The byte sweep is the suite-agnostic form of
 //!    "every component of a hybrid signature must be checked".
+//! 9. **PAKE** — matching password-related strings derive the same CPace ISK,
+//!    wrong passwords complete locally but derive different keys, and invalid
+//!    peer shares fail rather than being accepted.
 
 // The contract panics on violation by design — its callers are tests.
 #![allow(clippy::expect_used)]
 
 use vallum_crypto::{
     derive_kem_key, transcript_hash, CryptoSuite, Encapsulation, KemPublicKey, KemRole,
-    KemSecretKey, LegKind, SharedSecret, WireSizes, KEM_ENCAPS_RANDOMNESS,
+    KemSecretKey, LegKind, PakeRole, SharedSecret, WireSizes, KEM_ENCAPS_RANDOMNESS,
+    PAKE_RANDOMNESS, PAKE_SHARE_SIZE,
 };
 
 /// Assert that the legacy tri-hybrid suite keeps its canonical leg order.
@@ -56,6 +60,7 @@ pub fn run_contract<S: CryptoSuite + ?Sized>(suite: &S) {
     check_transcript(suite);
     check_aead(suite);
     check_signatures(suite);
+    check_pake(suite);
 }
 
 fn check_sizes<S: CryptoSuite + ?Sized>(suite: &S) {
@@ -256,6 +261,62 @@ fn check_aead<S: CryptoSuite + ?Sized>(suite: &S) {
     assert!(
         suite.aead_open(&key, &nonce, ad, &forged).is_err(),
         "forged tag accepted"
+    );
+}
+
+fn check_pake<S: CryptoSuite + ?Sized>(suite: &S) {
+    let prs = b"42-amber-falcon";
+    let ci = b"vallum-contract/cpace/v1";
+    let sid = [0x5au8; 32];
+    let ra = [0x11u8; PAKE_RANDOMNESS];
+    let rb = [0x22u8; PAKE_RANDOMNESS];
+
+    let a = suite
+        .pake_start(PakeRole::Initiator, prs, ci, &sid, &ra)
+        .expect("pake initiator start");
+    let b = suite
+        .pake_start(PakeRole::Responder, prs, ci, &sid, &rb)
+        .expect("pake responder start");
+    let ya = a.public_share();
+    let yb = b.public_share();
+    assert_eq!(ya.len(), PAKE_SHARE_SIZE, "initiator share size");
+    assert_eq!(yb.len(), PAKE_SHARE_SIZE, "responder share size");
+    assert_ne!(ya, yb, "independent PAKE shares collide");
+
+    let ka = a
+        .complete(&yb, b"initiator-ad", b"responder-ad")
+        .expect("initiator PAKE completion");
+    let kb = b
+        .complete(&ya, b"responder-ad", b"initiator-ad")
+        .expect("responder PAKE completion");
+    assert_eq!(ka, kb, "matching PAKE secrets differ");
+
+    // Wrong-password behavior must not expose a password-specific abort. Both
+    // sides complete locally, but derive independent keys.
+    let wrong = suite
+        .pake_start(PakeRole::Responder, b"42-amber-fox", ci, &sid, &rb)
+        .expect("wrong-password responder start");
+    let wrong_yb = wrong.public_share();
+    let a2 = suite
+        .pake_start(PakeRole::Initiator, prs, ci, &sid, &ra)
+        .expect("pake initiator restart");
+    let good = a2
+        .complete(&wrong_yb, b"initiator-ad", b"responder-ad")
+        .expect("wrong password must not abort initiator");
+    let bad = wrong
+        .complete(&ya, b"responder-ad", b"initiator-ad")
+        .expect("wrong password must not abort responder");
+    assert_ne!(good, bad, "wrong passwords unexpectedly agree");
+
+    // The all-zero identity encoding is a protocol abort condition.
+    let identity = [0u8; PAKE_SHARE_SIZE];
+    let a3 = suite
+        .pake_start(PakeRole::Initiator, prs, ci, &sid, &ra)
+        .expect("pake initiator restart");
+    assert!(
+        a3.complete(&identity, b"initiator-ad", b"responder-ad")
+            .is_err(),
+        "identity PAKE peer share accepted"
     );
 }
 

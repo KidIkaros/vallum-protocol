@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! 3-message ephemeral hybrid PQ-KEM Reach pairing state machine and hole-punch probes.
+//! 3-message ephemeral hybrid PQ-KEM + CPace Reach pairing state machine and
+//! hole-punch probes.
+//!
+//! VRC2 replaces VRC1's directly phrase-derived bootstrap key with a pinned
+//! CPace-decaf448/SHAKE-256 exchange. CPace shares and KEM public values are
+//! public handshake values; payloads remain encrypted only after the CPace
+//! intermediate session key and hybrid KEM secret have been combined. This
+//! avoids exposing a password-verifier ciphertext that can be brute-forced
+//! offline.
 
 use core::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use vallum_crypto::kem::derive_combined_key;
 use vallum_crypto::{
-    frame, scrub, CryptoSuite, KemPublicKey, KemRole, KemSecretKey, Randomness,
-    KEM_ENCAPS_RANDOMNESS,
+    frame, scrub, CryptoSuite, KemPublicKey, KemRole, KemSecretKey, PakeRole, PakeSession,
+    PakeSessionKey, Randomness, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS, PAKE_SHARE_SIZE,
 };
 
 use crate::capability::{read_capability, read_str_u16, write_capability, ReachCapability};
 use crate::phrase::{word_at, SlotCredentials};
 use crate::ReachError;
 
-const WIRE_MAGIC: &[u8; 4] = b"VRC1";
+const WIRE_MAGIC: &[u8; 4] = b"VRC2";
 const PUNCH_MAGIC: &[u8; 4] = b"VRP1";
 
 const STAGE_M1: u8 = 0x01;
@@ -31,7 +39,7 @@ pub const MAX_PUBLIC_LINE: usize = 16_384;
 
 const NONCE_LEN: usize = 24;
 
-/// Payload sent by the joining peer inside `M2` (encrypted under `ss1` + `bootstrap_key`).
+/// Payload sent by the joining peer inside `M2` (encrypted under `ss1` + CPace key).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinerPayload {
     /// Joiner's `vallum1:` public identity line.
@@ -44,7 +52,7 @@ pub struct JoinerPayload {
     pub device_name: String,
 }
 
-/// Payload sent by the offering peer inside `M3` (encrypted under full 2-KEM + bootstrap key schedule).
+/// Payload sent by the offering peer inside `M3` (encrypted under full 2-KEM + CPace key schedule).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OffererPayload {
     /// Offerer's `vallum1:` public identity line.
@@ -133,16 +141,10 @@ impl fmt::Debug for ReachOutcome {
 pub struct ReachOfferer {
     suite_id: u16,
     slot_id: [u8; 32],
-    bootstrap_key: [u8; 32],
+    pake: Box<dyn PakeSession>,
     epk: KemPublicKey,
     esk: KemSecretKey,
     nonce1: [u8; NONCE_LEN],
-}
-
-impl Drop for ReachOfferer {
-    fn drop(&mut self) {
-        scrub(&mut self.bootstrap_key);
-    }
 }
 
 impl fmt::Debug for ReachOfferer {
@@ -150,12 +152,17 @@ impl fmt::Debug for ReachOfferer {
         f.debug_struct("ReachOfferer")
             .field("suite_id", &self.suite_id)
             .field("slot_id", &self.slot_id)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl ReachOfferer {
     /// Start a new Reach offer over `slot` and return `(state, M1)`.
+    ///
+    /// VRC2 `M1` is a public handshake value containing the CPace initiator
+    /// share and ephemeral hybrid-KEM public key. It is not encrypted under a
+    /// password-derived key; authentication is established after the CPace
+    /// responder share arrives in `M2`.
     pub fn start(
         suite: &dyn CryptoSuite,
         rng: &mut dyn Randomness,
@@ -163,30 +170,40 @@ impl ReachOfferer {
     ) -> Result<(Self, Vec<u8>), ReachError> {
         let mut seed = [0u8; 32];
         rng.fill(&mut seed);
-        let (epk, esk) = suite.kem_keygen(&seed, KemRole::Ephemeral)?;
+        let keygen_res = suite.kem_keygen(&seed, KemRole::Ephemeral);
         scrub(&mut seed);
+        let (epk, esk) = keygen_res?;
 
         let mut nonce1 = [0u8; NONCE_LEN];
         rng.fill(&mut nonce1);
 
-        let aad1 = aad_m1(&slot.slot_id, suite.suite_id(), &nonce1);
-        let sealed = suite.aead_seal(&slot.bootstrap_key, &nonce1, &aad1, epk.as_bytes())?;
-        let sealed_len =
-            u16::try_from(sealed.len()).map_err(|_| ReachError::WireFormat("M1 too large"))?;
+        let ci = pake_ci(suite.suite_id());
+        let mut pake_randomness = [0u8; PAKE_RANDOMNESS];
+        rng.fill(&mut pake_randomness);
+        let pake_res = suite.pake_start(
+            PakeRole::Initiator,
+            slot.pake_prs(),
+            &ci,
+            &slot.slot_id,
+            &pake_randomness,
+        );
+        scrub(&mut pake_randomness);
+        let pake = pake_res?;
+        let ya = pake.public_share();
 
-        let mut m1 = Vec::with_capacity(4 + 1 + 2 + NONCE_LEN + 2 + sealed.len());
+        let mut m1 = Vec::with_capacity(4 + 1 + 2 + NONCE_LEN + 2 + ya.len() + 2 + epk.len());
         m1.extend_from_slice(WIRE_MAGIC);
         m1.push(STAGE_M1);
         m1.extend_from_slice(&suite.suite_id().to_be_bytes());
         m1.extend_from_slice(&nonce1);
-        m1.extend_from_slice(&sealed_len.to_be_bytes());
-        m1.extend_from_slice(&sealed);
+        push_slice_u16(&mut m1, &ya, "CPace share overflow")?;
+        push_slice_u16(&mut m1, epk.as_bytes(), "offerer public key overflow")?;
 
         Ok((
             Self {
                 suite_id: suite.suite_id(),
                 slot_id: slot.slot_id,
-                bootstrap_key: slot.bootstrap_key,
+                pake,
                 epk,
                 esk,
                 nonce1,
@@ -210,24 +227,46 @@ impl ReachOfferer {
         if suite.suite_id() != self.suite_id {
             return Err(ReachError::SuiteMismatch);
         }
-        let (nonce2, ct1, jpk_bytes, sealed_join) = parse_m2(m2)?;
+        let (nonce2, yb_bytes, ct1, jpk_bytes, sealed_join) = parse_m2(m2)?;
         let expected_pk = suite.sizes().kem_pk;
         let expected_ct = suite.sizes().kem_ct;
+        if yb_bytes.len() != PAKE_SHARE_SIZE {
+            return Err(ReachError::WireFormat("M2 CPace share length mismatch"));
+        }
         if ct1.len() != expected_ct || jpk_bytes.len() != expected_pk {
             return Err(ReachError::WireFormat("M2 KEM field length mismatch"));
         }
+        let yb: [u8; PAKE_SHARE_SIZE] = yb_bytes
+            .try_into()
+            .map_err(|_| ReachError::WireFormat("M2 CPace share length mismatch"))?;
 
-        let ss1 = suite.kem_decaps(&self.esk, ct1)?;
+        let Self {
+            slot_id,
+            pake,
+            epk,
+            esk,
+            nonce1,
+            ..
+        } = self;
+        let ya = pake.public_share();
+        let mut pake_key = complete_pake(suite, &slot_id, pake, &yb, &nonce1, &nonce2)?;
+
+        let ss1 = suite.kem_decaps(&esk, ct1)?;
         let tr1 = transcript_tr1(
             suite,
-            &self.slot_id,
-            self.suite_id,
-            &self.nonce1,
-            self.epk.as_bytes(),
+            &slot_id,
+            suite.suite_id(),
+            &nonce1,
+            &ya,
+            epk.as_bytes(),
+            &nonce2,
+            &yb,
             ct1,
             jpk_bytes,
         );
-        let k2 = derive_k2(suite, &tr1, &ss1, &self.bootstrap_key)?;
+        let k2_res = derive_k2(suite, &tr1, &ss1, &pake_key);
+        scrub(&mut pake_key);
+        let mut k2 = k2_res?;
 
         let mut aad2 = Vec::with_capacity(32 + NONCE_LEN);
         aad2.extend_from_slice(&tr1);
@@ -240,50 +279,61 @@ impl ReachOfferer {
         let jpk = KemPublicKey::new(jpk_bytes.to_vec());
         let mut enc_rand = [0u8; KEM_ENCAPS_RANDOMNESS];
         rng.fill(&mut enc_rand);
-        let enc2 = suite.kem_encaps(&jpk, &enc_rand)?;
+        let enc2_res = suite.kem_encaps(&jpk, &enc_rand);
         scrub(&mut enc_rand);
+        let enc2 = enc2_res?;
 
         let mut nonce3 = [0u8; NONCE_LEN];
         rng.fill(&mut nonce3);
 
         let tr2 = transcript_tr2(suite, &tr1, enc2.ciphertext.as_bytes(), &nonce2, &nonce3);
-        let mut root = derive_root(suite, &tr2, &k2, &enc2.shared_secrets)?;
-        let k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v1")?;
+        let root_res = derive_root(suite, &tr2, &k2, &enc2.shared_secrets);
+        scrub(&mut k2);
+        let mut root = root_res?;
+        let final_res = (|| {
+            let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v2")?;
 
-        let plain_reply = encode_offerer_payload(&reply)?;
-        let mut aad3 = Vec::with_capacity(32 + NONCE_LEN);
-        aad3.extend_from_slice(&tr2);
-        aad3.extend_from_slice(&nonce3);
-        let sealed_reply = suite.aead_seal(&k3, &nonce3, &aad3, &plain_reply)?;
+            let sealed_reply_res: Result<Vec<u8>, ReachError> = (|| {
+                let plain_reply = encode_offerer_payload(&reply)?;
+                let mut aad3 = Vec::with_capacity(32 + NONCE_LEN);
+                aad3.extend_from_slice(&tr2);
+                aad3.extend_from_slice(&nonce3);
+                Ok(suite.aead_seal(&k3, &nonce3, &aad3, &plain_reply)?)
+            })();
+            scrub(&mut k3);
+            let sealed_reply = sealed_reply_res?;
 
-        let ct2_len = u16::try_from(enc2.ciphertext.len())
-            .map_err(|_| ReachError::WireFormat("ct2 overflow"))?;
-        let sealed_len = u16::try_from(sealed_reply.len())
-            .map_err(|_| ReachError::WireFormat("sealed M3 overflow"))?;
+            let ct2_len = u16::try_from(enc2.ciphertext.len())
+                .map_err(|_| ReachError::WireFormat("ct2 overflow"))?;
+            let sealed_len = u16::try_from(sealed_reply.len())
+                .map_err(|_| ReachError::WireFormat("sealed M3 overflow"))?;
 
-        let mut m3 = Vec::with_capacity(
-            4 + 1 + NONCE_LEN + 2 + enc2.ciphertext.len() + 2 + sealed_reply.len(),
-        );
-        m3.extend_from_slice(WIRE_MAGIC);
-        m3.push(STAGE_M3);
-        m3.extend_from_slice(&nonce3);
-        m3.extend_from_slice(&ct2_len.to_be_bytes());
-        m3.extend_from_slice(enc2.ciphertext.as_bytes());
-        m3.extend_from_slice(&sealed_len.to_be_bytes());
-        m3.extend_from_slice(&sealed_reply);
+            let mut m3 = Vec::with_capacity(
+                4 + 1 + NONCE_LEN + 2 + enc2.ciphertext.len() + 2 + sealed_reply.len(),
+            );
+            m3.extend_from_slice(WIRE_MAGIC);
+            m3.push(STAGE_M3);
+            m3.extend_from_slice(&nonce3);
+            m3.extend_from_slice(&ct2_len.to_be_bytes());
+            m3.extend_from_slice(enc2.ciphertext.as_bytes());
+            m3.extend_from_slice(&sealed_len.to_be_bytes());
+            m3.extend_from_slice(&sealed_reply);
 
-        let outcome = finalize_outcome(
-            suite,
-            &root,
-            joiner_payload.public_line,
-            joiner_payload.candidates,
-            reply.accepted_capability,
-            reply.tunnel_cidr,
-            reply.peer_ip,
-            reply.suite_id,
-            reply.relay_hint,
-        )?;
+            let outcome = finalize_outcome(
+                suite,
+                &root,
+                joiner_payload.public_line,
+                joiner_payload.candidates,
+                reply.accepted_capability,
+                reply.tunnel_cidr,
+                reply.peer_ip,
+                reply.suite_id,
+                reply.relay_hint,
+            )?;
+            Ok::<(ReachOutcome, Vec<u8>), ReachError>((outcome, m3))
+        })();
         scrub(&mut root);
+        let (outcome, m3) = final_res?;
         Ok((outcome, m3))
     }
 }
@@ -320,40 +370,70 @@ impl ReachJoiner {
         m1: &[u8],
         payload: &JoinerPayload,
     ) -> Result<(Self, Vec<u8>), ReachError> {
-        let (suite_id, nonce1, sealed_m1) = parse_m1(m1)?;
+        let (suite_id, nonce1, ya_bytes, offer_pk_bytes) = parse_m1(m1)?;
         if suite_id != suite.suite_id() {
             return Err(ReachError::SuiteMismatch);
         }
-        let aad1 = aad_m1(&slot.slot_id, suite_id, &nonce1);
-        let offer_pk_bytes = suite.aead_open(&slot.bootstrap_key, &nonce1, &aad1, sealed_m1)?;
+        if ya_bytes.len() != PAKE_SHARE_SIZE {
+            return Err(ReachError::WireFormat("M1 CPace share length mismatch"));
+        }
         if offer_pk_bytes.len() != suite.sizes().kem_pk {
             return Err(ReachError::WireFormat("offerer public key size mismatch"));
         }
-        let offer_pk = KemPublicKey::new(offer_pk_bytes);
+        let ya: [u8; PAKE_SHARE_SIZE] = ya_bytes
+            .try_into()
+            .map_err(|_| ReachError::WireFormat("M1 CPace share length mismatch"))?;
+        let offer_pk = KemPublicKey::new(offer_pk_bytes.to_vec());
+
+        // Complete the cheap CPace verification step before hybrid-KEM keygen
+        // and encapsulation. Wrong passwords deliberately do not fail here, but
+        // malformed/identity shares do, so Dragonblood-style invalid inputs are
+        // rejected before the expensive post-quantum work.
+        let mut nonce2 = [0u8; NONCE_LEN];
+        rng.fill(&mut nonce2);
+
+        let ci = pake_ci(suite_id);
+        let mut pake_randomness = [0u8; PAKE_RANDOMNESS];
+        rng.fill(&mut pake_randomness);
+        let pake_res = suite.pake_start(
+            PakeRole::Responder,
+            slot.pake_prs(),
+            &ci,
+            &slot.slot_id,
+            &pake_randomness,
+        );
+        scrub(&mut pake_randomness);
+        let pake = pake_res?;
+        let yb = pake.public_share();
+        let mut pake_key = complete_pake(suite, &slot.slot_id, pake, &ya, &nonce2, &nonce1)?;
 
         let mut join_seed = [0u8; 32];
         rng.fill(&mut join_seed);
-        let (jpk, jsk) = suite.kem_keygen(&join_seed, KemRole::Ephemeral)?;
+        let keygen_res = suite.kem_keygen(&join_seed, KemRole::Ephemeral);
         scrub(&mut join_seed);
+        let (jpk, jsk) = keygen_res?;
 
         let mut enc_rand = [0u8; KEM_ENCAPS_RANDOMNESS];
         rng.fill(&mut enc_rand);
-        let enc1 = suite.kem_encaps(&offer_pk, &enc_rand)?;
+        let enc1_res = suite.kem_encaps(&offer_pk, &enc_rand);
         scrub(&mut enc_rand);
-
-        let mut nonce2 = [0u8; NONCE_LEN];
-        rng.fill(&mut nonce2);
+        let enc1 = enc1_res?;
 
         let tr1 = transcript_tr1(
             suite,
             &slot.slot_id,
             suite_id,
             &nonce1,
+            &ya,
             offer_pk.as_bytes(),
+            &nonce2,
+            &yb,
             enc1.ciphertext.as_bytes(),
             jpk.as_bytes(),
         );
-        let k2 = derive_k2(suite, &tr1, &enc1.shared_secrets, &slot.bootstrap_key)?;
+        let k2_res = derive_k2(suite, &tr1, &enc1.shared_secrets, &pake_key);
+        scrub(&mut pake_key);
+        let k2 = k2_res?;
 
         let plain_join = encode_joiner_payload(payload)?;
         let mut aad2 = Vec::with_capacity(32 + NONCE_LEN);
@@ -369,11 +449,22 @@ impl ReachJoiner {
             .map_err(|_| ReachError::WireFormat("sealed M2 overflow"))?;
 
         let mut m2 = Vec::with_capacity(
-            4 + 1 + NONCE_LEN + 2 + enc1.ciphertext.len() + 2 + jpk.len() + 2 + sealed_join.len(),
+            4 + 1
+                + NONCE_LEN
+                + 2
+                + yb.len()
+                + 2
+                + enc1.ciphertext.len()
+                + 2
+                + jpk.len()
+                + 2
+                + sealed_join.len(),
         );
         m2.extend_from_slice(WIRE_MAGIC);
         m2.push(STAGE_M2);
         m2.extend_from_slice(&nonce2);
+        m2.extend_from_slice(&(yb.len() as u16).to_be_bytes());
+        m2.extend_from_slice(&yb);
         m2.extend_from_slice(&ct1_len.to_be_bytes());
         m2.extend_from_slice(enc1.ciphertext.as_bytes());
         m2.extend_from_slice(&jpk_len.to_be_bytes());
@@ -409,28 +500,31 @@ impl ReachJoiner {
         let ss2 = suite.kem_decaps(&self.jsk, ct2)?;
         let tr2 = transcript_tr2(suite, &self.tr1, ct2, &self.nonce2, &nonce3);
         let mut root = derive_root(suite, &tr2, &self.k2, &ss2)?;
-        let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v1")?;
+        let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v2")?;
 
         let mut aad3 = Vec::with_capacity(32 + NONCE_LEN);
         aad3.extend_from_slice(&tr2);
         aad3.extend_from_slice(&nonce3);
-        let plain_reply = suite.aead_open(&k3, &nonce3, &aad3, sealed_reply)?;
-        scrub(&mut k3);
+        let outcome_res = (|| {
+            let plain_reply_res = suite.aead_open(&k3, &nonce3, &aad3, sealed_reply);
+            scrub(&mut k3);
+            let plain_reply = plain_reply_res?;
 
-        let reply = decode_offerer_payload(&plain_reply)?;
-        let outcome = finalize_outcome(
-            suite,
-            &root,
-            reply.public_line,
-            reply.candidates,
-            reply.accepted_capability,
-            reply.tunnel_cidr,
-            reply.peer_ip,
-            reply.suite_id,
-            reply.relay_hint,
-        )?;
+            let reply = decode_offerer_payload(&plain_reply)?;
+            finalize_outcome(
+                suite,
+                &root,
+                reply.public_line,
+                reply.candidates,
+                reply.accepted_capability,
+                reply.tunnel_cidr,
+                reply.peer_ip,
+                reply.suite_id,
+                reply.relay_hint,
+            )
+        })();
         scrub(&mut root);
-        Ok(outcome)
+        outcome_res
     }
 }
 
@@ -463,27 +557,67 @@ pub fn verify_punch_probe(suite: &dyn CryptoSuite, punch_key: &[u8; 32], datagra
     diff == 0
 }
 
-fn aad_m1(slot_id: &[u8; 32], suite_id: u16, nonce1: &[u8; NONCE_LEN]) -> Vec<u8> {
+fn pake_ci(suite_id: u16) -> Vec<u8> {
     frame(&[
-        WIRE_MAGIC,
-        &[STAGE_M1],
-        slot_id,
+        b"vallum:reach:pake:v2",
         &suite_id.to_be_bytes(),
-        nonce1,
+        b"offerer",
+        b"joiner",
     ])
 }
 
+fn derive_pake_key(
+    suite: &dyn CryptoSuite,
+    slot_id: &[u8; 32],
+    isk: &PakeSessionKey,
+) -> Result<[u8; 32], ReachError> {
+    let mut out = [0u8; 32];
+    suite.kdf(
+        slot_id,
+        isk.as_bytes(),
+        b"vallum:reach:pake-key:v2",
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+fn complete_pake(
+    suite: &dyn CryptoSuite,
+    slot_id: &[u8; 32],
+    pake: Box<dyn PakeSession>,
+    peer_share: &[u8; PAKE_SHARE_SIZE],
+    own_ad: &[u8],
+    peer_ad: &[u8],
+) -> Result<[u8; 32], ReachError> {
+    let isk = pake.complete(peer_share, own_ad, peer_ad)?;
+    derive_pake_key(suite, slot_id, &isk)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn transcript_tr1(
     suite: &dyn CryptoSuite,
     slot_id: &[u8; 32],
     suite_id: u16,
     nonce1: &[u8; NONCE_LEN],
+    ya: &[u8],
     offer_pk: &[u8],
+    nonce2: &[u8; NONCE_LEN],
+    yb: &[u8],
     ct1: &[u8],
     jpk: &[u8],
 ) -> [u8; 32] {
-    let encoded = frame(&[slot_id, &suite_id.to_be_bytes(), nonce1, offer_pk, ct1, jpk]);
-    suite.hash(b"vallum:reach:tr1:v1", &encoded)
+    let encoded = frame(&[
+        slot_id,
+        &suite_id.to_be_bytes(),
+        nonce1,
+        ya,
+        offer_pk,
+        nonce2,
+        yb,
+        ct1,
+        jpk,
+    ]);
+    suite.hash(b"vallum:reach:tr1:v2", &encoded)
 }
 
 fn transcript_tr2(
@@ -494,19 +628,19 @@ fn transcript_tr2(
     nonce3: &[u8; NONCE_LEN],
 ) -> [u8; 32] {
     let encoded = frame(&[tr1, ct2, nonce2, nonce3]);
-    suite.hash(b"vallum:reach:tr2:v1", &encoded)
+    suite.hash(b"vallum:reach:tr2:v2", &encoded)
 }
 
 fn derive_k2(
     suite: &dyn CryptoSuite,
     tr1: &[u8; 32],
     ss1: &[vallum_crypto::SharedSecret],
-    bootstrap_key: &[u8; 32],
+    pake_key: &[u8; 32],
 ) -> Result<[u8; 32], ReachError> {
     let mut kem_key = [0u8; 32];
-    derive_combined_key(suite, tr1, ss1, b"vallum:reach:kem1:v1", &mut kem_key)?;
+    derive_combined_key(suite, tr1, ss1, b"vallum:reach:kem1:v2", &mut kem_key)?;
     let mut k2 = [0u8; 32];
-    let res = suite.kdf(bootstrap_key, &kem_key, b"vallum:reach:k2:v1", &mut k2);
+    let res = suite.kdf(pake_key, &kem_key, b"vallum:reach:k2:v2", &mut k2);
     scrub(&mut kem_key);
     res?;
     Ok(k2)
@@ -519,12 +653,12 @@ fn derive_root(
     ss2: &[vallum_crypto::SharedSecret],
 ) -> Result<[u8; 32], ReachError> {
     let mut kem_key = [0u8; 32];
-    derive_combined_key(suite, tr2, ss2, b"vallum:reach:kem2:v1", &mut kem_key)?;
+    derive_combined_key(suite, tr2, ss2, b"vallum:reach:kem2:v2", &mut kem_key)?;
     let mut root = [0u8; 32];
     let mut ikm = [0u8; 64];
     ikm[..32].copy_from_slice(k2);
     ikm[32..].copy_from_slice(&kem_key);
-    let res = suite.kdf(tr2, &ikm, b"vallum:reach:root:v1", &mut root);
+    let res = suite.kdf(tr2, &ikm, b"vallum:reach:root:v2", &mut root);
     scrub(&mut kem_key);
     scrub(&mut ikm);
     res?;
@@ -553,12 +687,12 @@ fn finalize_outcome(
     suite_id: u16,
     relay_hint: Option<SocketAddr>,
 ) -> Result<ReachOutcome, ReachError> {
-    let session_key = derive_stage_key(suite, root, b"vallum:reach:sess:v1")?;
-    let punch_key = derive_stage_key(suite, root, b"vallum:reach:punchkey:v1")?;
+    let session_key = derive_stage_key(suite, root, b"vallum:reach:sess:v2")?;
+    let punch_key = derive_stage_key(suite, root, b"vallum:reach:punchkey:v2")?;
     let mut relay_token = [0u8; 16];
-    suite.kdf(&[], root, b"vallum:reach:relaytok:v1", &mut relay_token)?;
+    suite.kdf(&[], root, b"vallum:reach:relaytok:v2", &mut relay_token)?;
     let mut sas = [0u8; 4];
-    suite.kdf(&[], root, b"vallum:reach:sas:v1", &mut sas)?;
+    suite.kdf(&[], root, b"vallum:reach:sas:v2", &mut sas)?;
     let code = u16::from_be_bytes([sas[0], sas[1]]) % 10_000;
     let confirmation = ConfirmationSpark {
         digits: format!("{code:04}"),
@@ -579,7 +713,9 @@ fn finalize_outcome(
     })
 }
 
-fn parse_m1(m1: &[u8]) -> Result<(u16, [u8; NONCE_LEN], &[u8]), ReachError> {
+type ParsedM1<'a> = (u16, [u8; NONCE_LEN], &'a [u8], &'a [u8]);
+
+fn parse_m1(m1: &[u8]) -> Result<ParsedM1<'_>, ReachError> {
     if m1.len() > MAX_REACH_MSG
         || m1.len() < 4 + 1 + 2 + NONCE_LEN + 2
         || &m1[..4] != WIRE_MAGIC
@@ -590,14 +726,16 @@ fn parse_m1(m1: &[u8]) -> Result<(u16, [u8; NONCE_LEN], &[u8]), ReachError> {
     let suite_id = u16::from_be_bytes([m1[5], m1[6]]);
     let mut nonce1 = [0u8; NONCE_LEN];
     nonce1.copy_from_slice(&m1[7..31]);
-    let sealed_len = u16::from_be_bytes([m1[31], m1[32]]) as usize;
-    if m1.len() != 33 + sealed_len {
-        return Err(ReachError::WireFormat("invalid M1 sealed length"));
+    let mut off = 31usize;
+    let ya = read_slice_u16(m1, &mut off)?;
+    let offer_pk = read_slice_u16(m1, &mut off)?;
+    if off != m1.len() {
+        return Err(ReachError::WireFormat("trailing bytes in M1"));
     }
-    Ok((suite_id, nonce1, &m1[33..]))
+    Ok((suite_id, nonce1, ya, offer_pk))
 }
 
-type ParsedM2<'a> = ([u8; NONCE_LEN], &'a [u8], &'a [u8], &'a [u8]);
+type ParsedM2<'a> = ([u8; NONCE_LEN], &'a [u8], &'a [u8], &'a [u8], &'a [u8]);
 
 fn parse_m2(m2: &[u8]) -> Result<ParsedM2<'_>, ReachError> {
     if m2.len() > MAX_REACH_MSG
@@ -610,13 +748,14 @@ fn parse_m2(m2: &[u8]) -> Result<ParsedM2<'_>, ReachError> {
     let mut nonce2 = [0u8; NONCE_LEN];
     nonce2.copy_from_slice(&m2[5..29]);
     let mut off = 29usize;
+    let yb = read_slice_u16(m2, &mut off)?;
     let ct1 = read_slice_u16(m2, &mut off)?;
     let jpk = read_slice_u16(m2, &mut off)?;
     let sealed = read_slice_u16(m2, &mut off)?;
     if off != m2.len() {
         return Err(ReachError::WireFormat("trailing bytes in M2"));
     }
-    Ok((nonce2, ct1, jpk, sealed))
+    Ok((nonce2, yb, ct1, jpk, sealed))
 }
 
 type ParsedM3<'a> = ([u8; NONCE_LEN], &'a [u8], &'a [u8]);
@@ -638,6 +777,13 @@ fn parse_m3(m3: &[u8]) -> Result<ParsedM3<'_>, ReachError> {
         return Err(ReachError::WireFormat("trailing bytes in M3"));
     }
     Ok((nonce3, ct2, sealed))
+}
+
+fn push_slice_u16(out: &mut Vec<u8>, bytes: &[u8], err: &'static str) -> Result<(), ReachError> {
+    let len = u16::try_from(bytes.len()).map_err(|_| ReachError::WireFormat(err))?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
 }
 
 fn read_slice_u16<'a>(buf: &'a [u8], off: &mut usize) -> Result<&'a [u8], ReachError> {

@@ -4,6 +4,20 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
+## [0.3.0] - 2026-12-08
+
+### Changed — VRC2 CPace Reach pairing
+
+- **Breaking Reach wire change (`VRC1` → `VRC2`)**: Reach pairing no longer encrypts the first handshake message under a directly phrase-derived bootstrap key. `M1` now carries the public CPace initiator share and ephemeral hybrid-KEM public key; `M2` carries the public CPace responder share plus hybrid-KEM material; only the payloads are encrypted after CPace and KEM secrets are combined. This removes the offline dictionary oracle exposed by VRC1's password-derived ciphertext.
+- **`vallum-crypto` boundary**: added the pinned CPace-decaf448/SHAKE-256 `PakeGroup`/`PakeSession` abstraction, `PakeSessionKey`, and `PakeError`. `CryptoSuite` now requires `PakeGroup` because PAKE authentication is part of Vallum's complete Reach cryptographic surface.
+- **`vallum-crypto-sdk`**: implemented the boundary over `origin-crypto-sdk::cpace`, including deterministic 56-byte scalar randomness for reproducible tests, identical invalid/identity failure shape, and zero-scalar rejection.
+- **`vallum-reach`**: `SlotCredentials` now carries a zeroized password-related string (`PRS`) instead of a direct bootstrap key. Human phrases use the exact canonical lowercase `NN-word1-word2`; Auto-Reach derives a window-bound high-entropy PRS from the root secret. CPace uses the blinded slot id as `sid`, nonces as transcript associated data, and a suite/domain-bound channel identifier.
+- **Validation**: added CPace boundary contract checks, draft invalid-encoding/identity error-shape tests, VRC2 correct-password roundtrips for phrase and Auto-Reach modes, wrong-password and wrong-window non-oracle/fail-closed tests, identity-share rejection, malformed public framing tests, large public-line roundtrips, and tamper rejection.
+
+### Dependencies
+
+- Pinned `origin-crypto-sdk` to the exact `v0.15.0` git tag for CPace-decaf448/SHAKE-256.
+
 ## [0.2.1] - 2026-12-07
 
 ### Changed

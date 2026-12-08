@@ -39,14 +39,15 @@ pub mod kem;
 pub mod rng;
 pub mod suite;
 
-pub use error::{AeadError, KdfError, KemError, SigError, SuiteError};
+pub use error::{AeadError, KdfError, KemError, PakeError, SigError, SuiteError};
 pub use kem::{
     derive_combined_key, derive_kem_key, frame, transcript_hash, KEM_INFO, TRANSCRIPT_INFO,
 };
 pub use rng::Randomness;
 pub use suite::{
     Ciphertext, CryptoSuite, Encapsulation, KemPublicKey, KemRole, KemSecretKey, LegKind,
-    SharedSecret, SignPublicKey, SignSecretKey, WireSizes, KEM_ENCAPS_RANDOMNESS,
+    PakeGroup, PakeRole, PakeSession, PakeSessionKey, SharedSecret, SignPublicKey, SignSecretKey,
+    WireSizes, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS, PAKE_SESSION_KEY_SIZE, PAKE_SHARE_SIZE,
 };
 
 /// Best-effort memory scrub the optimizer is unlikely to elide.

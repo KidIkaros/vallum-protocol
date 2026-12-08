@@ -41,6 +41,10 @@ boundary_error!(KdfError, "A key-derivation operation failed.");
 boundary_error!(AeadError, "An AEAD seal/open operation failed.");
 boundary_error!(SigError, "A signature operation failed.");
 boundary_error!(
+    PakeError,
+    "A password-authenticated key-exchange operation failed."
+);
+boundary_error!(
     SuiteError,
     "The requested suite is unknown or unsupported by this provider."
 );

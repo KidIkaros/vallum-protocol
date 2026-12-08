@@ -45,8 +45,8 @@ use vallum_core::{
 };
 use vallum_crypto::{
     AeadError, CryptoSuite, Encapsulation, KdfError, KemError, KemPublicKey, KemRole, KemSecretKey,
-    LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
-    KEM_ENCAPS_RANDOMNESS,
+    LegKind, PakeError, PakeGroup, PakeRole, PakeSession, SharedSecret, SigError, SignPublicKey,
+    SignSecretKey, WireSizes, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS,
 };
 use vallum_crypto_sdk::Suite;
 
@@ -171,6 +171,19 @@ fn exp_combiner(
 struct ExpSuite {
     inner: Suite,
     mode: ExpCombiner,
+}
+
+impl PakeGroup for ExpSuite {
+    fn pake_start(
+        &self,
+        role: PakeRole,
+        prs: &[u8],
+        ci: &[u8],
+        sid: &[u8],
+        randomness: &[u8; PAKE_RANDOMNESS],
+    ) -> Result<Box<dyn PakeSession>, PakeError> {
+        self.inner.pake_start(role, prs, ci, sid, randomness)
+    }
 }
 
 impl CryptoSuite for ExpSuite {

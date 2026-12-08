@@ -15,3 +15,4 @@ These ADRs govern the **Vallum Protocol** crates and wire contracts preserved wh
 | [ADR-0059](0059-vallum-is-the-protocol-the-vpn-is-a-product.md) | Vallum is the protocol; the VPN is a product built on it |
 | [ADR-0060](0060-canonical-protocol-boundary-and-carrier-split.md) | Canonical protocol boundary and carrier split |
 | [ADR-0061](0061-suite-0x0007-decaf448-ed448.md) | Opt-in Curve448 / decaf448 Suite `0x0007` with Ed448 + Falcon-1024 |
+| [ADR-0062](0062-vrc2-cpace-reach-pairing.md) | VRC2 Reach pairing uses CPace-decaf448/SHAKE-256 |

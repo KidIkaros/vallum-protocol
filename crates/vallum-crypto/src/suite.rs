@@ -266,6 +266,88 @@ impl Encapsulation {
     }
 }
 
+/// Size of a CPace-decaf448 scalar-sampling input.
+pub const PAKE_RANDOMNESS: usize = 56;
+/// Size of a CPace-decaf448 public share.
+pub const PAKE_SHARE_SIZE: usize = 56;
+/// Size of the draft-standard CPace ISK.
+pub const PAKE_SESSION_KEY_SIZE: usize = 64;
+
+/// The role a party plays in an initiator/responder PAKE transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PakeRole {
+    /// First transcript party (`Ya`, `ADa`).
+    Initiator,
+    /// Second transcript party (`Yb`, `ADb`).
+    Responder,
+}
+
+/// A CPace intermediate session key. Zeroized on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PakeSessionKey([u8; PAKE_SESSION_KEY_SIZE]);
+
+impl PakeSessionKey {
+    /// Wrap a 64-byte key.
+    pub fn new(bytes: [u8; PAKE_SESSION_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+    /// Borrow the key.
+    pub fn as_bytes(&self) -> &[u8; PAKE_SESSION_KEY_SIZE] {
+        &self.0
+    }
+    /// Consume the wrapper.
+    pub fn into_bytes(self) -> [u8; PAKE_SESSION_KEY_SIZE] {
+        self.0
+    }
+}
+
+impl Drop for PakeSessionKey {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(|b| *b = 0);
+        core::hint::black_box(&mut self.0);
+    }
+}
+
+impl fmt::Debug for PakeSessionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PakeSessionKey(<redacted>)")
+    }
+}
+
+/// A stateful one-round PAKE session owned by a provider implementation.
+pub trait PakeSession: Send {
+    /// The 56-byte encoded public share to send to the peer.
+    fn public_share(&self) -> [u8; PAKE_SHARE_SIZE];
+    /// Consume the session and derive the intermediate session key.
+    ///
+    /// Invalid peer encodings and identity shared points must fail with one
+    /// indistinguishable error shape.
+    fn complete(
+        self: Box<Self>,
+        peer_share: &[u8; PAKE_SHARE_SIZE],
+        own_ad: &[u8],
+        peer_ad: &[u8],
+    ) -> Result<PakeSessionKey, crate::error::PakeError>;
+}
+
+/// CPace-decaf448/SHAKE-256 PAKE operations supplied by a crypto provider.
+///
+/// The PAKE primitive is deliberately pinned at the boundary; there is no
+/// algorithm negotiation. `randomness` is exactly 56 bytes so contract tests
+/// and production sessions share one deterministic construction. Providers mask
+/// it according to draft-irtf-cfrg-cpace-21 before scalar reduction.
+pub trait PakeGroup {
+    /// Start a one-round initiator/responder PAKE session.
+    fn pake_start(
+        &self,
+        role: PakeRole,
+        prs: &[u8],
+        ci: &[u8],
+        sid: &[u8],
+        randomness: &[u8; PAKE_RANDOMNESS],
+    ) -> Result<Box<dyn PakeSession>, crate::error::PakeError>;
+}
+
 // ──────────────────────────────────────────────────────────────────────
 // The trait
 // ──────────────────────────────────────────────────────────────────────
@@ -273,7 +355,7 @@ impl Encapsulation {
 /// Vallum's entire cryptographic dependency surface.
 ///
 /// Object-safe: a registry may hold `&dyn CryptoSuite` or `Box<dyn CryptoSuite>`.
-pub trait CryptoSuite: Send + Sync + 'static {
+pub trait CryptoSuite: PakeGroup + Send + Sync + 'static {
     /// The suite id written into the handshake header and folded into the
     /// transcript.
     fn suite_id(&self) -> u16;

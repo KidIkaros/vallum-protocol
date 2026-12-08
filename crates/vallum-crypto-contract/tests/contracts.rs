@@ -13,8 +13,8 @@
 
 use vallum_crypto::{
     AeadError, CryptoSuite, Encapsulation, KdfError, KemError, KemPublicKey, KemRole, KemSecretKey,
-    LegKind, SharedSecret, SigError, SignPublicKey, SignSecretKey, WireSizes,
-    KEM_ENCAPS_RANDOMNESS,
+    LegKind, PakeError, PakeGroup, PakeRole, PakeSession, SharedSecret, SigError, SignPublicKey,
+    SignSecretKey, WireSizes, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS,
 };
 use vallum_crypto_contract::{assert_tri_hybrid_legs, run_contract};
 use vallum_crypto_sdk::Suite;
@@ -101,6 +101,19 @@ fn unknown_suite_is_rejected() {
 /// depended on one concrete type, this would not compile.
 #[derive(Debug)]
 struct SwapSuite<S>(S);
+
+impl<S: CryptoSuite> PakeGroup for SwapSuite<S> {
+    fn pake_start(
+        &self,
+        role: PakeRole,
+        prs: &[u8],
+        ci: &[u8],
+        sid: &[u8],
+        randomness: &[u8; PAKE_RANDOMNESS],
+    ) -> Result<Box<dyn PakeSession>, PakeError> {
+        self.0.pake_start(role, prs, ci, sid, randomness)
+    }
+}
 
 impl<S: CryptoSuite> CryptoSuite for SwapSuite<S> {
     fn suite_id(&self) -> u16 {

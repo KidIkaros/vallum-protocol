@@ -1287,8 +1287,8 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "origin-crypto-sdk"
-version = "0.14.1"
-source = "git+https://github.com/KidIkaros/OriginSDK.git?tag=v0.14.1#efd4e2f1078d8a202adfa075bc7ddc678bb56612"
+version = "0.15.0"
+source = "git+https://github.com/KidIkaros/OriginSDK.git?tag=v0.15.0#e7feb15a6d4284082543637824166e9da1e429ac"
 dependencies = [
  "argon2",
  "blake3",
@@ -2127,7 +2127,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "vallum-carrier"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "vallum-core",
@@ -2137,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "vallum-crypto",
@@ -2145,11 +2145,11 @@ dependencies = [
 
 [[package]]
 name = "vallum-crypto"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "vallum-crypto-contract"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vallum-crypto",
  "vallum-crypto-sdk",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-crypto-sdk"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "dudect-bencher",
  "origin-crypto-sdk",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-protocol"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.3",
  "vallum-carrier",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-protocol-tests"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "criterion",
@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-reach"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vallum-crypto",
  "vallum-crypto-sdk",
@@ -2202,7 +2202,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-tokio"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "tokio",
  "vallum-protocol",
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-tunnel"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ipnet",
  "vallum-core",

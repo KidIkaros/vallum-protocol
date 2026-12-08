@@ -16,11 +16,10 @@ pub const MIN_CHANNEL: u8 = 1;
 /// Maximum numeric prefix for a human-entered Reach phrase.
 pub const MAX_CHANNEL: u8 = 99;
 
-/// Domain separation labels for slot and bootstrap key derivation.
+/// Domain separation labels for slot and Auto-Reach CPace secret derivation.
 const SLOT_DOMAIN: &[u8] = b"vallum:reach:slot:v1";
-const KEY_DOMAIN: &[u8] = b"vallum:reach:key:v1";
 const AUTO_SLOT_DOMAIN: &[u8] = b"vallum:reach:auto:slot:v1";
-const AUTO_KEY_DOMAIN: &[u8] = b"vallum:reach:auto:key:v1";
+const AUTO_PAKE_DOMAIN: &[u8] = b"vallum:reach:auto:pake:v1";
 
 /// A human-spoken 3-token Reach phrase (`<channel>-<word1>-<word2>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,19 +38,30 @@ impl fmt::Display for ReachPhrase {
     }
 }
 
-/// Blinded mailbox address and pre-authenticated bootstrap key derived from a
-/// pairing phrase or ADR-0055 root vault secret.
+/// Blinded mailbox address and password-related string (`PRS`) used by the
+/// VRC2 CPace pairing exchange.
+///
+/// For human phrases the PRS is the exact canonical lowercase phrase
+/// (`NN-word1-word2`). For zero-prompt Auto-Reach it is a window-bound
+/// high-entropy secret derived from the ADR-0055 root secret. The value is
+/// zeroized on drop and never sent to the rendezvous server.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SlotCredentials {
     /// Unlinkable 32-byte mailbox identifier sent to the rendezvous server.
     pub slot_id: [u8; 32],
-    /// Symmetric key used to authenticate and seal the ephemeral `M1`/`M2` preamble.
-    pub bootstrap_key: [u8; 32],
+    pake_prs: Vec<u8>,
+}
+
+impl SlotCredentials {
+    /// Password-related string input for the CPace exchange.
+    pub fn pake_prs(&self) -> &[u8] {
+        &self.pake_prs
+    }
 }
 
 impl Drop for SlotCredentials {
     fn drop(&mut self) {
-        scrub(&mut self.bootstrap_key);
+        scrub(&mut self.pake_prs);
     }
 }
 
@@ -59,7 +69,7 @@ impl fmt::Debug for SlotCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SlotCredentials")
             .field("slot_id", &self.slot_id)
-            .field("bootstrap_key", &"[REDACTED]")
+            .field("pake_prs", &"[REDACTED]")
             .finish()
     }
 }
@@ -120,28 +130,28 @@ pub fn lookup_word(word: &str) -> Option<&'static str> {
     WORDLIST.iter().copied().find(|&w| w == word)
 }
 
-/// Derive a rotating blinded rendezvous slot and bootstrap key from a 3-word phrase.
+/// Derive a rotating blinded rendezvous slot and CPace PRS from a 3-word phrase.
+///
+/// The PRS intentionally does not include the window: rotation and rendezvous
+/// unlinkability are supplied by `slot_id`, which CPace also uses as its `sid`.
 pub fn derive_phrase_slot(
     suite: &dyn CryptoSuite,
     phrase: &ReachPhrase,
     window: u64,
 ) -> Result<SlotCredentials, ReachError> {
-    let mut canonical = phrase.to_string().into_bytes();
+    let canonical = phrase.to_string().into_bytes();
     let win_bytes = window.to_be_bytes();
     let slot_input = frame(&[&canonical, &win_bytes]);
     let slot_id = suite.hash(SLOT_DOMAIN, &slot_input);
 
-    let mut bootstrap_key = [0u8; 32];
-    let res = suite.kdf(&win_bytes, &canonical, KEY_DOMAIN, &mut bootstrap_key);
-    scrub(&mut canonical);
-    res?;
     Ok(SlotCredentials {
         slot_id,
-        bootstrap_key,
+        pake_prs: canonical,
     })
 }
 
-/// Derive a zero-prompt Own-Device Auto-Reach slot from an ADR-0055 32-byte root secret.
+/// Derive a zero-prompt Own-Device Auto-Reach slot and window-bound CPace PRS
+/// from an ADR-0055 32-byte root secret.
 pub fn derive_auto_slot(
     suite: &dyn CryptoSuite,
     root_secret: &[u8; 32],
@@ -150,12 +160,9 @@ pub fn derive_auto_slot(
     let win_bytes = window.to_be_bytes();
     let mut slot_id = [0u8; 32];
     suite.kdf(&win_bytes, root_secret, AUTO_SLOT_DOMAIN, &mut slot_id)?;
-    let mut bootstrap_key = [0u8; 32];
-    suite.kdf(&win_bytes, root_secret, AUTO_KEY_DOMAIN, &mut bootstrap_key)?;
-    Ok(SlotCredentials {
-        slot_id,
-        bootstrap_key,
-    })
+    let mut pake_prs = vec![0u8; 32];
+    suite.kdf(&win_bytes, root_secret, AUTO_PAKE_DOMAIN, &mut pake_prs)?;
+    Ok(SlotCredentials { slot_id, pake_prs })
 }
 
 /// Look up a word by byte index (used for 2-word visual confirmation sparks).
