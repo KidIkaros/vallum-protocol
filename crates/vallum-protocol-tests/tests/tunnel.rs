@@ -34,10 +34,7 @@ use vallum_crypto::{
     SignSecretKey, WireSizes, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS,
 };
 use vallum_crypto_sdk::Suite;
-use vallum_reach::{
-    encode_path_probe_with_id, MigrationDriverAction, MigrationProbeDriver, MigrationValidator,
-    PathProbeKind, ReachRole,
-};
+use vallum_reach::{MigrationDriverAction, MigrationProbeDriver, MigrationValidator, ReachRole};
 use vallum_tunnel::{Action, Clock, Device, Event, PeerConfig, PeerId, Prefix, Randomness};
 
 // ── test doubles ─────────────────────────────────────────────────────
@@ -752,24 +749,30 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
         .observe_authenticated_remote(migrated, datagram_len, &mut rng, net.clock_ms)
         .expect("migration trigger");
     let MigrationDriverAction::SendProbe {
-        transaction,
-        identifier,
-        ..
-    } = actions[0]
+        bytes: challenge, ..
+    } = &actions[0]
     else {
         panic!("migration trigger must produce a challenge")
     };
-    let response = encode_path_probe_with_id(
-        &*suite,
-        &key,
-        ReachRole::Joiner,
-        PathProbeKind::Response,
-        &transaction,
-        &identifier,
-    )
-    .expect("migration response");
+
+    // The migrating peer runs its own driver. Because exact-path migration
+    // challenges are echo-answered, it need not know the public rebound tuple
+    // that the challenger embedded in the identifier.
+    let peer_validator =
+        MigrationValidator::new(&*suite, ReachRole::Joiner, endpoint(B_EP), endpoint(A_EP))
+            .expect("peer migration validator");
+    let mut peer_driver = MigrationProbeDriver::new(&*suite, &key, peer_validator);
+    let peer_actions = peer_driver
+        .on_datagram(endpoint(A_EP), endpoint(B_EP), challenge, net.clock_ms + 1)
+        .expect("peer challenge input");
+    let MigrationDriverAction::SendProbe {
+        bytes: response, ..
+    } = &peer_actions[0]
+    else {
+        panic!("peer must echo the migration challenge")
+    };
     let outcomes = driver
-        .on_datagram(endpoint(B_EP), migrated, &response, net.clock_ms + 1)
+        .on_datagram(endpoint(B_EP), migrated, response, net.clock_ms + 2)
         .expect("migration response input");
     assert!(matches!(
         outcomes[0],
