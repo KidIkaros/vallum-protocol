@@ -58,17 +58,43 @@ impl Device {
         let index = peer_id.index();
 
         let opened = match self.peers[index].session.as_mut() {
-            Some(session) => session.open(&*suite, bytes),
+            Some(session) => session.open_with_metadata(&*suite, bytes),
             None => {
                 self.peers[index].dropped_no_session += 1;
                 return;
             }
         };
-        let Ok(plaintext) = opened else {
+        let Ok(opened) = opened else {
             self.peers[index].rejected += 1;
             self.peers[index].dropped_replay += 1;
             return;
         };
+        // Counter-gap evidence is path-scoped, so packets on an unvalidated
+        // migration candidate must not contaminate the committed path's estimate.
+        // If validation later succeeds the estimate resets anyway; if it fails,
+        // those packets were never evidence about the retained path. When the
+        // exact local socket is not yet known, remote-endpoint matching is the
+        // only available path check.
+        let exact_local_matches = self.peers[index]
+            .endpoint_local
+            .is_none_or(|committed_local| committed_local == local);
+        let on_committed_path = self.peers[index].endpoint == Some(source) && exact_local_matches;
+        // A same-IP port-only rebinding is deliberately in the retained
+        // measurement domain even before validation finishes. Ignoring those
+        // authenticated counters would manufacture permanent false gaps after a
+        // successful port-only migration because their replay bits are already
+        // consumed. IP-change candidates remain excluded until validation.
+        let on_port_only_candidate = self.peers[index].endpoint.is_some_and(|committed| {
+            committed.ip() == source.ip() && committed.port() != source.port()
+        }) && exact_local_matches;
+        if on_committed_path || on_port_only_candidate {
+            self.peers[index].inbound_loss.observe(
+                opened.epoch,
+                opened.counter,
+                opened.retained_previous_epoch,
+            );
+        }
+        let plaintext = opened.plaintext;
 
         // Authenticated payload traffic proves possession of the session key, but
         // it is never proof that an outer tuple is willing or safe to receive

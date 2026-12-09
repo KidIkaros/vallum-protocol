@@ -157,6 +157,9 @@ pub(super) struct Peer {
     pub(super) rx_bytes: u64,
     /// Datagram accounting for the current delivery window.
     pub(super) window: DeliveryWindow,
+    /// Receiver-side counter-gap evidence for the committed path. Kept separate
+    /// from cumulative peer counters because it resets on non-port-only migration.
+    pub(super) inbound_loss: InboundCounterGapEstimator,
     /// When a datagram from this peer last opened, on the device's monotonic
     /// clock. `None` until the first one.
     ///
@@ -297,6 +300,7 @@ impl Peer {
             tx_bytes: 0,
             rx_bytes: 0,
             window: DeliveryWindow::default(),
+            inbound_loss: InboundCounterGapEstimator::default(),
             last_received_ms: None,
             last_sent_ms: None,
             last_handshake: None,

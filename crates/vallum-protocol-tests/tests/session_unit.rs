@@ -19,6 +19,51 @@ fn keys(tag: u8) -> SessionKeys {
 }
 
 #[test]
+fn open_metadata_names_the_epoch_and_counter_stream_that_opened_the_packet() {
+    let suite = vallum_crypto_sdk::Suite::TriHybrid;
+    let mirror = |keys: &SessionKeys| SessionKeys {
+        transcript: keys.transcript,
+        key: keys.key.clone(),
+        confirm_initiator: keys.confirm_initiator.clone(),
+        confirm_responder: keys.confirm_responder.clone(),
+        own_index: keys.peer_index,
+        peer_index: keys.own_index,
+        epoch: keys.epoch,
+    };
+    let first_initiator = keys(1);
+    let first_responder = mirror(&first_initiator);
+    let second_initiator = keys(2);
+    let second_responder = mirror(&second_initiator);
+    let mut initiator = Session::establish(&suite, &first_initiator, Role::Initiator).unwrap();
+    let mut responder = Session::establish(&suite, &first_responder, Role::Responder).unwrap();
+
+    let old_epoch_packet = initiator.seal(&suite, b"old epoch").unwrap();
+    initiator
+        .advance(&suite, &second_initiator, Role::Initiator, 10)
+        .unwrap();
+    responder
+        .advance(&suite, &second_responder, Role::Responder, 10)
+        .unwrap();
+
+    let retained = responder
+        .open_with_metadata(&suite, &old_epoch_packet)
+        .unwrap();
+    assert_eq!(retained.plaintext, b"old epoch");
+    assert_eq!(retained.epoch, 0);
+    assert_eq!(retained.counter, 0);
+    assert!(retained.retained_previous_epoch);
+
+    let current_packet = initiator.seal(&suite, b"current epoch").unwrap();
+    let current = responder
+        .open_with_metadata(&suite, &current_packet)
+        .unwrap();
+    assert_eq!(current.plaintext, b"current epoch");
+    assert_eq!(current.epoch, 1);
+    assert_eq!(current.counter, 0);
+    assert!(!current.retained_previous_epoch);
+}
+
+#[test]
 fn epoch_advances_monotonically() {
     let suite = vallum_crypto_sdk::Suite::TriHybrid;
     let mut session = Session::establish(&suite, &keys(1), Role::Initiator).unwrap();

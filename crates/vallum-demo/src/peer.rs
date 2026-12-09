@@ -769,10 +769,17 @@ impl<'a> Session<'a> {
                         .smoothed_rtt_ms
                         .map(|ms| format!("{ms} ms"))
                         .unwrap_or_else(|| "none".into());
+                    let inbound = stats.inbound_counter_gap_loss_estimate;
+                    let inbound_loss = inbound
+                        .estimated_loss_ppm
+                        .map(|ppm| format!("{ppm} ppm"))
+                        .unwrap_or_else(|| "no resolved traffic".into());
                     self.say(format!(
                         "telemetry: {} tx / {} rx bytes, current window {} sent / {} opened, \
                          previous window {} sent / {} opened, \
-                         consent probes {} sent / {} answered / {} retired, smoothed probe RTT {rtt}",
+                         consent probes {} sent / {} answered / {} retired, smoothed probe RTT {rtt}, \
+                         inbound counter-gap estimate {inbound_loss} \
+                         ({} aged-out / {} authenticated, {} unresolved)",
                         stats.tx_bytes,
                         stats.rx_bytes,
                         stats.window_current_sent,
@@ -782,6 +789,9 @@ impl<'a> Session<'a> {
                         probe.challenges_sent,
                         probe.responses_received,
                         probe.retired_unanswered,
+                        inbound.aged_out_gaps,
+                        inbound.authenticated_received,
+                        inbound.unresolved_reordering_gaps,
                     ));
                 }
                 return Ok(());

@@ -686,6 +686,73 @@ fn two_hosts_establish_and_carry_traffic_both_ways() {
 }
 
 #[test]
+fn inbound_counter_gap_estimate_treats_reordering_as_reordering() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"initial"));
+    net.settle();
+    assert_eq!(
+        net.hosts[1]
+            .stats()
+            .inbound_counter_gap_loss_estimate
+            .authenticated_received,
+        1
+    );
+
+    net.outbound(0, ipv4(A_IP, B_IP, b"first"));
+    net.outbound(0, ipv4(A_IP, B_IP, b"second"));
+    net.outbound(0, ipv4(A_IP, B_IP, b"third"));
+    assert_eq!(net.hosts[1].inbox.len(), 3);
+    let first = net.hosts[1].inbox.pop_front().expect("first datagram");
+    let second = net.hosts[1].inbox.pop_front().expect("second datagram");
+    let third = net.hosts[1].inbox.pop_front().expect("third datagram");
+    net.hosts[1].inbox.push_back(third);
+    net.hosts[1].inbox.push_back(first);
+    net.hosts[1].inbox.push_back(second);
+    net.pump(1);
+
+    let estimate = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
+    assert_eq!(estimate.authenticated_received, 4);
+    assert_eq!(estimate.unresolved_reordering_gaps, 0);
+    assert_eq!(estimate.aged_out_gaps, 0);
+    assert_eq!(estimate.estimated_loss_ppm, Some(0));
+    assert_eq!(
+        net.hosts[1].delivered,
+        vec![
+            ipv4(A_IP, B_IP, b"initial"),
+            ipv4(A_IP, B_IP, b"third"),
+            ipv4(A_IP, B_IP, b"first"),
+            ipv4(A_IP, B_IP, b"second"),
+        ]
+    );
+}
+
+#[test]
+fn port_only_candidate_traffic_counts_in_the_retained_inbound_estimate_domain() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"initial"));
+    net.settle();
+
+    net.outbound(0, ipv4(A_IP, B_IP, b"port-only rebind"));
+    let (_, bytes) = net.hosts[1]
+        .inbox
+        .pop_front()
+        .expect("a data datagram in flight");
+    let rebound = endpoint("10.0.0.1:51821");
+    net.hosts[1].inbox.push_back((rebound, bytes));
+    net.pump(1);
+
+    let a_peer = net.hosts[1].peer_id();
+    let estimate = net.hosts[1]
+        .device
+        .stats(a_peer)
+        .expect("peer stats")
+        .inbound_counter_gap_loss_estimate;
+    assert_eq!(estimate.authenticated_received, 2);
+    assert_eq!(estimate.unresolved_reordering_gaps, 0);
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
+}
+
+#[test]
 fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
     let mut net = two_hosts();
     net.outbound(0, ipv4(A_IP, B_IP, b"ping"));
@@ -700,7 +767,7 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         .pop_front()
         .expect("a data datagram in flight");
     assert_eq!(source, endpoint(A_EP));
-    let migrated = endpoint("10.0.0.1:51821");
+    let migrated = endpoint("10.0.0.8:51821");
     let datagram_len = bytes.len();
     net.hosts[1].inbox.push_back((migrated, bytes));
     net.pump(1);
@@ -711,6 +778,16 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         vec![(a_peer, migrated, endpoint(B_EP), datagram_len)]
     );
     assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
+    assert_eq!(
+        net.hosts[1]
+            .device
+            .stats(a_peer)
+            .expect("peer stats")
+            .inbound_counter_gap_loss_estimate
+            .authenticated_received,
+        1,
+        "an unvalidated migration candidate must not contaminate the committed path estimate"
+    );
 
     // The host's validation composition explicitly commits the tuple only after
     // Reach migration validation succeeds.
@@ -726,21 +803,44 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         &mut entry.rng,
     );
     assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(migrated));
+    net.hosts[0].endpoint = migrated;
 
     net.outbound(0, ipv4(A_IP, B_IP, b"after validation"));
     net.settle();
-    let before = net.hosts[1]
-        .device
-        .stats(a_peer)
-        .expect("peer stats")
-        .window_current_received;
+    let before_stats = net.hosts[1].device.stats(a_peer).expect("peer stats");
+    let before = before_stats.window_current_received;
+    let before_estimate = before_stats.inbound_counter_gap_loss_estimate;
     assert!(
         before > 0,
         "established traffic must populate the delivery window"
     );
+    assert!(
+        before_estimate.authenticated_received > 0,
+        "opened traffic must populate the inbound counter-gap estimate"
+    );
 
     // A same-IP port-only rebinding retains path-scoped measurement state.
-    let rebound = endpoint("10.0.0.1:51822");
+    let rebound = endpoint("10.0.0.8:51822");
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            local: endpoint(B_EP),
+            source: rebound,
+        },
+        &mut entry.rng,
+    );
+    net.hosts[0].endpoint = rebound;
+    let retained_stats = net.hosts[1].device.stats(a_peer).expect("peer stats");
+    assert_eq!(retained_stats.window_current_received, before);
+    assert_eq!(
+        retained_stats.inbound_counter_gap_loss_estimate, before_estimate,
+        "a same-IP port-only rebinding must retain the inbound estimate"
+    );
+
+    // Revalidating the exact same path is not a migration at all.
     let clock = net.clock();
     let entry = &mut net.hosts[1];
     let _ = entry.device.handle(
@@ -757,8 +857,59 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
             .device
             .stats(a_peer)
             .expect("peer stats")
-            .window_current_received,
-        before
+            .inbound_counter_gap_loss_estimate,
+        before_estimate,
+        "unchanged endpoint revalidation must not reset the inbound estimate"
+    );
+
+    // Changing the exact local destination is a new path even when the remote
+    // tuple did not change.
+    let local_changed = endpoint("10.0.0.2:51821");
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            local: local_changed,
+            source: rebound,
+        },
+        &mut entry.rng,
+    );
+    assert_eq!(
+        net.hosts[1]
+            .device
+            .stats(a_peer)
+            .expect("peer stats")
+            .inbound_counter_gap_loss_estimate,
+        vallum_tunnel::InboundCounterGapLossEstimate::default(),
+        "an exact-local-change migration must reset the inbound estimate"
+    );
+
+    // Return validation to the socket this host actually uses. That is itself
+    // an exact-local migration reset, after which ordinary traffic can populate
+    // the estimate again for the remote-IP case below.
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            local: endpoint(B_EP),
+            source: rebound,
+        },
+        &mut entry.rng,
+    );
+    net.outbound(0, ipv4(A_IP, B_IP, b"after local change"));
+    net.settle();
+    assert!(
+        net.hosts[1]
+            .device
+            .stats(a_peer)
+            .expect("peer stats")
+            .inbound_counter_gap_loss_estimate
+            .authenticated_received
+            > 0
     );
 
     // An IP change is a new path even if the peer and session are unchanged.
@@ -785,6 +936,11 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         (0, 0, 0, 0)
     );
     assert!(stats.tx_bytes > 0 || stats.rx_bytes > 0);
+    assert_eq!(
+        stats.inbound_counter_gap_loss_estimate,
+        vallum_tunnel::InboundCounterGapLossEstimate::default(),
+        "an IP-change migration must reset the path-scoped inbound estimate"
+    );
 }
 
 #[test]
@@ -2058,6 +2214,53 @@ fn a_peer_that_gave_up_recovers_when_the_path_comes_back() {
         net.hosts[1].delivered.last(),
         Some(&ipv4(A_IP, B_IP, b"after")),
         "the packet that restarted the handshake was not delivered"
+    );
+}
+
+#[test]
+fn inbound_counter_gap_estimate_tracks_retained_epoch_stragglers_across_rekey() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"initial"));
+    net.settle();
+
+    // Drop counter 1 but deliver counter 2, creating one unresolved gap. The
+    // swallowed datagram remains in the test log so it can arrive late later.
+    net.hosts[0].sent.clear();
+    net.drop_types.push(MessageType::Data);
+    net.outbound(0, ipv4(A_IP, B_IP, b"late counter"));
+    let straggler = net.hosts[0]
+        .sent
+        .last()
+        .expect("the swallowed data datagram")
+        .clone();
+    net.outbound(0, ipv4(A_IP, B_IP, b"gap witness"));
+    net.settle();
+    let before_rekey = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
+    assert_eq!(before_rekey.unresolved_reordering_gaps, 1);
+    assert_eq!(before_rekey.aged_out_gaps, 0);
+
+    // Rekey both ends. The new epoch restarts its data counter at zero, while
+    // epoch zero stays receive-only for stragglers.
+    net.advance(150_000);
+    net.pump(8);
+    let b_peer = net.hosts[1].peer_id();
+    assert_eq!(net.hosts[1].device.epoch(b_peer), Some(1));
+    let before_straggler = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
+    assert_eq!(before_straggler.unresolved_reordering_gaps, 1);
+
+    // A packet sealed under the retained previous epoch must fill epoch zero's
+    // gap, not be mistaken for a replay or a counter in the new epoch.
+    let source = net.hosts[0].endpoint;
+    net.hosts[1].inbox.push_back((source, straggler));
+    net.pump(1);
+    let after_straggler = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
+    assert_eq!(
+        after_straggler.unresolved_reordering_gaps,
+        before_straggler.unresolved_reordering_gaps - 1
+    );
+    assert_eq!(
+        after_straggler.aged_out_gaps,
+        before_straggler.aged_out_gaps
     );
 }
 

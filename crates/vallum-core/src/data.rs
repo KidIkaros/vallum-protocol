@@ -270,6 +270,19 @@ impl Receiver {
         suite: &S,
         packet: &[u8],
     ) -> Result<Vec<u8>, DataError> {
+        self.open_with_counter(suite, packet)
+            .map(|(plaintext, _)| plaintext)
+    }
+
+    /// As [`Self::open`], additionally returning the authenticated counter.
+    ///
+    /// Crate-internal: session metadata is assembled by [`crate::session`], so
+    /// callers cannot mistake an unauthenticated outer counter for evidence.
+    pub(crate) fn open_with_counter<S: CryptoSuite + ?Sized>(
+        &mut self,
+        suite: &S,
+        packet: &[u8],
+    ) -> Result<(Vec<u8>, u64), DataError> {
         let message = Message::parse(packet)?;
         message.expect_type(MessageType::Data)?;
         message.expect_suite(self.suite_id)?;
@@ -299,7 +312,7 @@ impl Receiver {
 
         // The prefix is inside the AEAD, so it is as authentic as the payload;
         // the padding after it is discarded.
-        strip_padding(&pre_image)
+        strip_padding(&pre_image).map(|plaintext| (plaintext, counter))
     }
 }
 

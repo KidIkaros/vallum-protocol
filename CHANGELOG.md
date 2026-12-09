@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Reach consent-probe telemetry: challenges sent, responses received, retired unanswered probes, and RFC 6298-style probe RTT estimates, exposed separately from control-plane path status and surfaced in the reference demo.
 - Tunnel validated-endpoint commits now carry the exact local socket, and delivery-window measurements reset on non-port-only validated migration while cumulative peer counters are preserved. `PeerStats` now exposes current-window and last-completed-window counts separately rather than one conflated settled pair.
+- Receiver-side inbound counter-gap loss estimation in tunnel `PeerStats`, explicitly labeled as a local estimate rather than exact or sender-visible loss. The estimator separates unresolved reordering evidence from aged-out counter gaps, tracks rekey epochs and retained previous epochs independently, excludes pre-baseline counters after mid-epoch migration resets, and follows the same port-only-retain/IP-or-local-change-reset migration semantics as path-scoped delivery windows.
 
 ### Changed — Reach hardening
 

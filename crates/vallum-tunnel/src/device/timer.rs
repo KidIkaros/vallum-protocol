@@ -67,6 +67,7 @@ impl Device {
             .as_mut()
             .is_some_and(|session| session.expire_previous(now));
         if expired {
+            self.peers[index].inbound_loss.expire_previous();
             self.peers[index].previous_own_index = None;
             self.remap(index);
         }

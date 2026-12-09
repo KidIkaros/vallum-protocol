@@ -69,8 +69,8 @@ mod prefix;
 pub mod routing;
 
 pub use device::{
-    Action, Clock, Device, Event, PeerStats, Refusal, MAX_INJECTION_BURST, MAX_QUEUED_BYTES,
-    MAX_QUEUED_PACKETS,
+    Action, Clock, Device, Event, InboundCounterGapLossEstimate, PeerStats, Refusal,
+    MAX_INJECTION_BURST, MAX_QUEUED_BYTES, MAX_QUEUED_PACKETS,
 };
 pub use error::ConfigError;
 pub use peer::{PeerConfig, PeerId};

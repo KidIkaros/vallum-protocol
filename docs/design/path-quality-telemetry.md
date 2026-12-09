@@ -1,7 +1,7 @@
 # Path-quality telemetry ownership and migration reset semantics
 
 **Date**: 2026-12-09
-**Status**: initial implementation landed: tunnel migration reset plus consent-probe RTT
+**Status**: tunnel migration reset, consent-probe RTT, and receiver-side inbound counter-gap estimation implemented
 **Scope**: post-selection data-plane and control-plane measurements for tunnel/Reach composition
 
 ## Question
@@ -101,7 +101,7 @@ Introduce or formalize a separate path-scoped measurement object keyed by the co
 
 - current and last-completed delivery-window sent/opened counts, rather than one conflated pair;
 - delivery ratio helper or explicitly documented helper semantics;
-- future inbound counter-gap/loss estimate, if implemented;
+- receiver-side inbound counter-gap loss estimation, explicitly labeled as a local estimate;
 - future data-plane RTT only if a real feedback mechanism is ever designed.
 
 Reset rules after `EndpointValidated`:
@@ -113,7 +113,24 @@ Reset rules after `EndpointValidated`:
 | exact local destination/interface changed | reset | never reset |
 | endpoint revalidated unchanged | no reset | never reset |
 
-The current `PeerStats.window_sent/window_received` fields are peer-scoped in practice and do not implement this reset contract. A future implementation should either make the delivery window path-scoped or document and rename the fields so callers do not accidentally treat them as path quality.
+The original `PeerStats.window_sent/window_received` fields were peer-scoped in practice and did not implement this reset contract. They have been replaced by raw current-window and last-completed-window counts that do follow the table above; cumulative peer counters remain separate.
+
+#### Implemented inbound counter-gap estimate
+
+`PeerStats.inbound_counter_gap_loss_estimate` now implements the fourth measurement class in this object. The public type and field names carry the `inbound`, `counter-gap`, and `estimate` labels deliberately. It reports:
+
+- `authenticated_received`: distinct authenticated data datagrams counted inside the measurement baseline;
+- `unresolved_reordering_gaps`: skipped counter positions that may still open, so they are not loss evidence yet;
+- `aged_out_gaps`: skipped positions that can no longer open because the replay window advanced past them or their epoch stopped being accepted;
+- `estimated_loss_ppm`: `aged_out / (aged_out + authenticated_received)` in parts per million. Unresolved positions are excluded until they either arrive or age out.
+
+The estimator observes only packets that authenticated and passed the replay filter in the current measurement domain. That domain is the committed exact path plus a same-IP port-only candidate on the same exact local socket: the migration table already defines that shape as retaining path-quality state, and ignoring its authenticated counters would manufacture false gaps because their replay bits are consumed. Authenticated packets arriving on an unvalidated IP-change or exact-local-change candidate are ignored for the estimate: they must neither contaminate the retained path if validation fails nor be backdated into the new path if validation succeeds. The estimator is updated before the inner-source `allowed_ips` decision, so a datagram rejected as a policy violation still counts as network-delivered for this purpose when it belongs to the measurement domain. That is intentional: the estimate concerns inbound counter continuity, not whether the receiver accepted the inner packet.
+
+Reordering is handled by time-in-counter-space rather than by assuming the next counter. A gap remains unresolved while the missing counter can still be accepted by the same replay-window rule the data plane enforces. Once the highest accepted counter has advanced far enough that the missing counter would be rejected as too old, the unresolved position becomes aged-out evidence. This is still an estimate: a very late packet, local dropping policy, or sender-side queueing behavior can make path use differ from what the receiver can infer.
+
+Rekeys are separate counter streams. The estimator rotates with the session's epoch transition, starts the new epoch at counter zero, and keeps exactly the same retained previous epoch that the session keeps receive-only. A straggler opens under its authenticated epoch/index and fills that epoch's gap rather than being confused with the new epoch's restarted counters. When previous-epoch retention expires or is superseded, unresolved positions in that epoch become aged out because they can no longer open. Counter positions after the last observed counter in an epoch remain unknowable and are never invented as loss.
+
+Migration reset follows the same table above. A non-port-only reset discards all estimator state. Because a reset often happens in the middle of a counter epoch, the first post-reset observation becomes a measurement baseline; earlier counter positions are excluded rather than falsely counted as new-path loss. A subsequent rekey begins after the reset, so its epoch is measured from counter zero. Port-only rebinding and unchanged-endpoint revalidation retain the estimate. Cumulative peer-lifetime counters never reset.
 
 ### C. Probe measurements — Reach
 
@@ -135,10 +152,10 @@ A size-dependent probe remains the only clean discriminator for MTU/PMTUD black 
 
 Proceed in phases rather than as one telemetry blob:
 
-1. **Specify current stats semantics.** Document `PeerStats` fields as peer-lifetime operational counters and explicitly document that delivery-window counts are advisory and currently not migration-reset path quality.
+1. **Specify current stats semantics.** Document `PeerStats` fields as peer-lifetime operational counters, separate from migration-reset path-scoped measurement counts.
 2. **Introduce path-scoped data-plane measurement state in the tunnel.** Reset it on non-port-only validated migration while preserving cumulative counters. Add focused tests for port-only retention, IP-change reset, unchanged-endpoint revalidation, and cumulative-counter preservation.
 3. **Add consent-probe RTT measurement in Reach.** Store first-send time with each outstanding single-use transaction, update a small EWMA estimator on valid response, and expose it as probe-scoped state. Do not sample migration responses after retransmission.
-4. **Only then evaluate receiver-side counter-gap loss.** Reorder, rekey epoch boundaries, migration, and replay-window interaction make this easy to misread. It should carry an `inbound_estimate` label if implemented.
+4. **Implement receiver-side counter-gap loss only as a labeled inbound estimate.** Reordering, rekey epoch boundaries, migration, and replay-window interaction make this easy to misread; the implementation must carry an explicit `inbound_counter_gap_loss_estimate` label and separate unresolved reordering evidence from aged-out gaps.
 5. **Defer RTCP-like feedback and MTU probing.** Both are separate protocol/policy designs, not telemetry bookkeeping.
 
 ## Open questions for implementation review
@@ -147,4 +164,4 @@ Proceed in phases rather than as one telemetry blob:
 
 ## Implemented decision
 
-The implementation follows the recommended decision: **telemetry remains split by observation ownership; tunnel delivery-window measurements are path-scoped and follow RFC 9000 migration reset rules; current and last-completed windows are exposed as raw counts rather than an over-trusted ratio; consent-probe RTT is exposed separately from control-plane status; no telemetry wire traffic was added and no true data-plane RTT/loss is claimed.** `EndpointValidated` now carries the exact validated local socket as well as the remote endpoint so migration reset can distinguish exact-path changes.
+The implementation follows the recommended decision: **telemetry remains split by observation ownership; tunnel delivery-window measurements are path-scoped and follow RFC 9000 migration reset rules; current and last-completed windows are exposed as raw counts rather than an over-trusted ratio; consent-probe RTT is exposed separately from control-plane status; receiver-side counter-gap loss is exposed only as `inbound_counter_gap_loss_estimate`; no telemetry wire traffic was added and neither exact data-plane loss nor true data-plane RTT is claimed.** `EndpointValidated` now carries the exact validated local socket as well as the remote endpoint so migration reset can distinguish exact-path changes.

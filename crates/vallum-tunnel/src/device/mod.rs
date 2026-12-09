@@ -133,6 +133,7 @@ use vallum_crypto::Randomness;
 mod data;
 mod datagram;
 mod handshake;
+mod inbound_loss;
 mod routing;
 mod state;
 mod timer;
@@ -140,6 +141,8 @@ mod timer;
 #[cfg(test)]
 mod tests;
 
+use inbound_loss::InboundCounterGapEstimator;
+pub use inbound_loss::InboundCounterGapLossEstimate;
 use state::{keepalive_millis, Handshake, Peer};
 
 /// The most packets held for one peer while it has no usable session, or while a
@@ -344,6 +347,12 @@ pub struct PeerStats {
     /// Datagrams received and opened in the most recently completed window.
     /// The window resets after a non-port-only validated migration.
     pub window_last_received: u64,
+    /// Receiver-side inbound counter-gap loss estimate for the current exact path.
+    ///
+    /// This is diagnostic evidence inferred by this receiver only. It is not exact
+    /// loss, not sender-visible loss, and not a route-control verdict. The estimate
+    /// resets under the same migration rules as the delivery window.
+    pub inbound_counter_gap_loss_estimate: InboundCounterGapLossEstimate,
     /// When a datagram from this peer last opened, on the device's monotonic
     /// clock (milliseconds). `None` means nothing has ever arrived.
     pub last_received_ms: Option<u64>,
@@ -848,6 +857,7 @@ impl Device {
                 self.index.remove(&index);
             }
             self.peers[index].session = None;
+            self.peers[index].inbound_loss.end_session();
             self.peers[index].handshake = Handshake::Idle;
             self.peers[index].pending_conf = None;
             self.peers[index].previous_own_index = None;
@@ -894,6 +904,7 @@ impl Device {
                 window_current_received: peer.window.received,
                 window_last_sent: peer.window.last_sent,
                 window_last_received: peer.window.last_received,
+                inbound_counter_gap_loss_estimate: peer.inbound_loss.estimate(),
                 last_received_ms: peer.last_received_ms,
                 last_sent_ms: peer.last_sent_ms,
                 dropped_no_session: peer.dropped_no_session,
@@ -1021,6 +1032,7 @@ impl Device {
                                 started_ms: clock.monotonic_ms,
                                 ..state::DeliveryWindow::default()
                             };
+                            peer.inbound_loss.reset();
                         }
                         peer.endpoint = Some(source);
                         peer.endpoint_local = Some(local);

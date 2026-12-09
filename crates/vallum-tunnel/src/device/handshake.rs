@@ -618,6 +618,7 @@ impl Device {
     /// retransmission and give-up schedule.
     pub(super) fn tear_down(&mut self, index: usize, now: u64) {
         self.peers[index].session = None;
+        self.peers[index].inbound_loss.end_session();
         self.peers[index].previous_own_index = None;
         self.peers[index].pending_conf = None;
         self.peers[index].timers.on_torn_down(now);
@@ -642,19 +643,28 @@ impl Device {
         let peer_id = PeerId::from_index(index);
         let previous = self.peers[index].session.as_ref().map(Session::own_index);
 
-        let epoch = match self.peers[index].session.as_mut() {
+        let installed = match self.peers[index].session.as_mut() {
             Some(session) => match session.advance(&*suite, keys, role, clock.monotonic_ms) {
-                Ok(epoch) => epoch,
-                Err(_) => return,
+                Ok(epoch) => Some((epoch, true)),
+                Err(_) => None,
             },
             None => match Session::establish(&*suite, keys, role) {
                 Ok(session) => {
+                    let epoch = session.epoch();
                     self.peers[index].session = Some(session);
-                    0
+                    Some((epoch, false))
                 }
-                Err(_) => return,
+                Err(_) => None,
             },
         };
+        let Some((epoch, advanced)) = installed else {
+            return;
+        };
+        if advanced {
+            self.peers[index].inbound_loss.advance_epoch(epoch);
+        } else {
+            self.peers[index].inbound_loss.start_session(epoch);
+        }
 
         self.peers[index].handshake = Handshake::Idle;
         self.peers[index].previous_own_index = previous;

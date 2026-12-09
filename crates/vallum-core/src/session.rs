@@ -102,6 +102,26 @@ struct Retained {
     since_ms: u64,
 }
 
+/// The authenticated reception facts for one opened data packet.
+///
+/// The counter is meaningful only because the AEAD tag verified: the header and
+/// counter are associated data, and the replay filter accepted the counter as
+/// new. `retained_previous_epoch` tells a receiver-side estimator which counter
+/// stream the packet belongs to; without it a rekey's restart to counter zero
+/// and a straggler from the superseded epoch are indistinguishable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedDataPacket {
+    /// The plaintext payload, with authenticated padding removed.
+    pub plaintext: Vec<u8>,
+    /// The epoch whose receiving key opened the packet.
+    pub epoch: u64,
+    /// The packet counter within that epoch.
+    pub counter: u64,
+    /// Whether the packet opened under the retained superseded epoch rather
+    /// than the current one.
+    pub retained_previous_epoch: bool,
+}
+
 /// One end of a peer relationship across rekeys.
 ///
 /// The session is the thing [`crate::timer::Timers`] decides to rekey and
@@ -339,8 +359,34 @@ impl Session {
         suite: &S,
         packet: &[u8],
     ) -> Result<Vec<u8>, DataError> {
-        let error = match self.current.receiver.open(suite, packet) {
-            Ok(plaintext) => return Ok(plaintext),
+        self.open_with_metadata(suite, packet)
+            .map(|opened| opened.plaintext)
+    }
+
+    /// As [`Self::open`], additionally returning the authenticated epoch and
+    /// counter stream position the packet opened at.
+    ///
+    /// This metadata is intended for receiver-side estimation. It is local
+    /// evidence only: it neither proves what the sender knows nor turns counter
+    /// gaps into an exact loss measurement.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with_metadata<S: CryptoSuite + ?Sized>(
+        &mut self,
+        suite: &S,
+        packet: &[u8],
+    ) -> Result<OpenedDataPacket, DataError> {
+        let error = match self.current.receiver.open_with_counter(suite, packet) {
+            Ok((plaintext, counter)) => {
+                return Ok(OpenedDataPacket {
+                    plaintext,
+                    epoch: self.current.receiver.epoch(),
+                    counter,
+                    retained_previous_epoch: false,
+                });
+            }
             Err(e) => e,
         };
 
@@ -351,8 +397,15 @@ impl Session {
         }
 
         if let Some(previous) = self.previous.as_mut() {
-            match previous.receiver.open(suite, packet) {
-                Ok(plaintext) => return Ok(plaintext),
+            match previous.receiver.open_with_counter(suite, packet) {
+                Ok((plaintext, counter)) => {
+                    return Ok(OpenedDataPacket {
+                        plaintext,
+                        epoch: previous.receiver.epoch(),
+                        counter,
+                        retained_previous_epoch: true,
+                    });
+                }
                 // The packet named the retained epoch: its verdict, not the
                 // current epoch's index mismatch, is the one to report.
                 Err(e) if !matches!(e, DataError::WrongIndex { .. }) => return Err(e),
