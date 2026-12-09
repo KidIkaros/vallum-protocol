@@ -1,0 +1,123 @@
+# Reach path-validation design memo
+
+**Date**: 2026-12-08
+**Status**: design input to ADR-0064
+**Scope**: direct Vallum UDP paths only; no relay semantics
+
+## Primary-source findings
+
+### ICE / RFC 8445
+
+- A candidate is more than a socket address. Conceptually it has a transport address, type, priority, foundation, component, related address, and **base**. The base of a host candidate is itself; the base of a server-reflexive candidate is the host candidate from which the server-reflexive mapping was discovered.
+- Connectivity checks are not sent “from” a server-reflexive or peer-reflexive address. They are sent from that candidate's **base**. Pair pruning likewise compares local bases plus identical remote candidates. Vallum therefore cannot correctly implement server-observed candidates with only one socket address in local path state.
+- Initial connectivity checks are exact-tuple checks. ICE requires the response source tuple to equal the request destination tuple and the response destination tuple to equal the request source tuple; otherwise the pair fails.
+- A successful response creates a **valid pair** whose local side is the mapped address observed in the response and whose remote side is the destination to which the request was sent. That valid pair may differ from the originally configured pair. Full peer-reflexive support is real functionality, not an optional cosmetic detail, but it can be deferred if explicitly scoped out.
+- Pair formation is same-family. Pair priority is symmetric across the two agents and is computed from explicit candidate priorities. Type-only ordering is insufficient for multihomed hosts.
+- RFC 8445 nomination is deliberately conservative: the controlling agent eventually nominates exactly one pair; re-nomination requires an ICE restart. Data may use valid pairs before nomination in ICE, but Vallum need not copy that looseness.
+- ICE keepalives are NAT-binding maintenance, not consent freshness. RFC 8445 recommends a default 15-second keepalive when no packet has been sent on the selected pair.
+
+### QUIC / RFC 9000
+
+- Address validation exists primarily to prevent amplification. Before an address is validated, an endpoint must not send more than three times the bytes received from that address.
+- Path validation uses unpredictable challenge data. A response must echo that data and is sent on the network path where the challenge was received.
+- QUIC distinguishes the challenged path from the path on which the response arrives: a valid response validates the path on which the challenge was sent even if the response arrives elsewhere. QUIC warns not to enforce response-arrival location for migration validation because that can interact badly with migration attacks.
+- Acknowledgement or other authenticated protocol traffic is not enough: only an echo of the unpredictable challenge validates the path.
+- A NAT rebinding is an observed peer-address change, not proof of intentional migration. Any changed peer address must be validated unless recently validated.
+- If validation of a new address fails, the endpoint must revert to the last validated peer address when one exists. Port-only changes may retain congestion/RTT state after validation; IP changes must reset path-quality state.
+- Path validation failure is path failure, not automatically connection failure. Failure is terminal only when no usable validated path remains.
+
+### Consent freshness / RFC 7675
+
+- Consent is initially established by a successful connectivity check and expires after 30 seconds unless renewed by an authenticated request/response exchange on the same 5-tuple.
+- Refresh requests normally occur every 4–6 seconds using randomization around a 5-second baseline. Each request uses a new transaction identifier and is transmitted once; loss is expected and is why the expiry horizon is much longer than the refresh interval.
+- NAT keepalive and consent are separate mechanisms. Consent refresh often incidentally keeps NAT state alive, but a one-way keepalive does not prove willingness or ability to receive.
+- After consent is lost, the same validation context must not simply resume on the affected tuple. Vallum should require fresh path validation rather than treating stale state as live.
+
+### Current Vallum tunnel behavior
+
+`vallum-tunnel` currently commits a peer endpoint when authenticated handshake or data traffic arrives from a source address. That proves possession of session keys, but it does not prove that the outer source tuple is safe to use or consented to. For the ADR-0063 architecture this behavior must change: authenticated traffic may **trigger** validation of an observed tuple, but must not by itself select or commit a new active endpoint.
+
+## Design consequences
+
+### 1. Split advertised candidates from local candidate inventory
+
+The wire needs only the candidate the peer is advertising:
+
+```text
+AdvertisedCandidate = address + provenance + local preference
+```
+
+The local path manager needs additional private metadata:
+
+```text
+LocalCandidate = advertised candidate + base/local socket identity + policy data
+```
+
+The base must not be sent on the wire. A peer does not need it, and publishing private interface structure is unnecessary. Host candidates normally have `base == advertised address`. Server-observed, configured, and port-mapped candidates need an explicit local base supplied by host integration. If the host cannot bind a candidate to a local socket/base, that candidate cannot be used as a local probe source; it may still be learned as a remote target.
+
+### 2. Candidate priority must be explicit
+
+Provenance-only ordering is too coarse for multihomed hosts. Vallum should carry a per-candidate local preference in the candidate exchange and compute deterministic candidate priorities from:
+
+```text
+candidate priority = type preference + per-candidate local preference
+```
+
+using an ICE-like pair-priority calculation. The offerer is the controlling side for Reach pairing, so the offerer candidate supplies the controlling priority input and the joiner candidate supplies the controlled input. Exact numeric type values are wire/protocol constants once implemented and must not be inferred independently by implementations.
+
+### 3. Initial checks and migration checks are related but not identical
+
+For initial candidate-pair validation, Vallum should follow ICE's exact-tuple rule:
+
+- challenge: local base -> advertised remote candidate;
+- response: receiving remote candidate -> challenge source;
+- challenger accepts only the expected authenticated transaction, pair identifier, and outer tuple.
+
+For migration/rebinding validation after a session exists, Vallum should follow QUIC more closely:
+
+- an observed new tuple is only a trigger;
+- challenge it with unpredictable transaction data;
+- a correct authenticated response validates the challenged tuple even if the response arrives through another currently valid path;
+- retain the last validated path while validation is outstanding;
+- revert to the last validated path if validation fails;
+- do not send ordinary payload traffic to an unvalidated tuple.
+
+This is stricter than QUIC about payload traffic and simpler for Vallum: probes may go to unvalidated tuples, but ordinary encrypted payloads wait for validation.
+
+### 4. `VRP2` needs nomination before the state machine is frozen
+
+The current `VRP2` codec has challenge and response only. Before implementation hardens, it needs an explicit nomination request shape or equivalent flag. A nomination is a challenge-like transaction on an already valid pair. The joiner answers it and also performs a triggered validation transaction on the same pair; it marks the pair nominated only when that triggered transaction succeeds, rather than assuming its nomination response arrived. The offerer marks the pair nominated when the response to its nomination succeeds. Loss is handled first by retransmission of the same nomination transaction and then by a bounded retry with a fresh transaction. There is no aggressive re-nomination within one path-validation session.
+
+### Probe identity after selection
+
+Initial probes can be bound to an advertised candidate pair. Migration and freshness probes cannot always use that identifier because a rebound tuple may not correspond to any exchanged candidate. They need a domain-separated exact-path identifier bound to the validation epoch and local/remote tuples. This is a required wire/key-schedule detail before migration implementation; initial candidate pair IDs must not be stretched to mean post-selection path IDs.
+
+### 5. Peer-reflexive candidates are deferred, not denied
+
+Full ICE peer-reflexive behavior requires dynamic local/remote candidate construction, foundation handling, updated candidate exchange, and additional pair-state complexity. That is larger than the first state-machine slice. The initial implementation should use only exchanged candidates and fail direct pairing honestly if no exchanged pair validates. NAT rebinding after session establishment is handled by the migration rules, not by pretending initial pairing supports peer-reflexive discovery.
+
+### 6. Consent freshness uses the same authentication channel but different timers
+
+On the selected pair:
+
+- successful validation establishes consent;
+- consent expires 30 seconds after the latest valid authenticated freshness response;
+- while application data is active, freshness challenges are sent every 4–6 seconds with fresh single-use transactions and no retransmission of an individual challenge;
+- ordinary authenticated Vallum packets do not refresh consent because they do not prove willingness to receive on the reverse tuple;
+- loss of consent invalidates or downgrades the pair and requires fresh validation before ordinary traffic resumes.
+
+NAT keepalive remains a separate host/transport concern. It may be an empty authenticated Vallum datagram or implementation-specific packet, but it must not be treated as consent.
+
+### 7. Host socket integration must expose receive tuple metadata
+
+The sans-IO core must not own sockets. Host integration must supply, for every inbound datagram:
+
+```text
+local destination address/interface identity + remote source address + bytes + time
+```
+
+A single UDP socket can often cover multiple local addresses, but portable Rust socket APIs do not always expose the packet destination address. Linux uses `IP_PKTINFO` / `IPV6_PKTINFO`; other platforms have different mechanisms. Therefore the core should be written against tuple metadata, while host integration decides whether to use one socket with packet-info ancillary data or several address-specific sockets. Probes must use the same UDP socket/port namespace that will carry Vallum traffic; otherwise validation does not validate the real path.
+
+## Open implementation constants
+
+The first implementation still needs concrete local-policy constants for probe retransmission, maximum validation duration, maximum outstanding checks, probe pacing, and checklist caps. These do not need wire consensus, but they must be explicit, testable, and documented. QUIC's anti-amplification ceiling is a hard security ceiling, not a performance target.

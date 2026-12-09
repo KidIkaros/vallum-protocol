@@ -2,6 +2,8 @@
 
 //! Least-privilege ZTNA capability offers and `allowed_ips` compilation.
 
+use std::net::IpAddr;
+
 use crate::ReachError;
 
 /// Maximum number of TCP/UDP ports declared in a `ServicePort` capability.
@@ -35,23 +37,28 @@ pub fn compile_allowed_ips(
     cap: &ReachCapability,
     is_offerer: bool,
     peer_tunnel_ip: &str,
-) -> Vec<String> {
+) -> Result<Vec<String>, ReachError> {
     if is_offerer {
         if peer_tunnel_ip.contains('/') {
-            return vec![peer_tunnel_ip.to_string()];
+            validate_cidr_text(peer_tunnel_ip)?;
+            return Ok(vec![peer_tunnel_ip.to_string()]);
         }
-        let suffix = if peer_tunnel_ip.contains(':') {
-            "/128"
-        } else {
-            "/32"
-        };
-        return vec![format!("{peer_tunnel_ip}{suffix}")];
+        let ip = validate_ip_text(peer_tunnel_ip)?;
+        let suffix = if ip.is_ipv6() { "/128" } else { "/32" };
+        return Ok(vec![format!("{peer_tunnel_ip}{suffix}")]);
     }
 
     match cap {
-        ReachCapability::Exit => vec!["0.0.0.0/0".to_string(), "::/0".to_string()],
-        ReachCapability::MeshOnly { subnet } => vec![subnet.clone()],
-        ReachCapability::ServicePort { subnet, .. } => vec![subnet.clone()],
+        ReachCapability::Exit => Ok(vec!["0.0.0.0/0".to_string(), "::/0".to_string()]),
+        ReachCapability::MeshOnly { subnet } => {
+            validate_cidr_text(subnet)?;
+            Ok(vec![subnet.clone()])
+        }
+        ReachCapability::ServicePort { subnet, ports } => {
+            validate_cidr_text(subnet)?;
+            validate_ports(ports)?;
+            Ok(vec![subnet.clone()])
+        }
     }
 }
 
@@ -59,6 +66,7 @@ pub(crate) fn write_capability(cap: &ReachCapability, out: &mut Vec<u8>) -> Resu
     match cap {
         ReachCapability::Exit => out.push(0x01),
         ReachCapability::MeshOnly { subnet } => {
+            validate_cidr_text(subnet)?;
             let b = subnet.as_bytes();
             let len =
                 u16::try_from(b.len()).map_err(|_| ReachError::WireFormat("subnet too long"))?;
@@ -67,9 +75,8 @@ pub(crate) fn write_capability(cap: &ReachCapability, out: &mut Vec<u8>) -> Resu
             out.extend_from_slice(b);
         }
         ReachCapability::ServicePort { subnet, ports } => {
-            if ports.len() > MAX_SERVICE_PORTS {
-                return Err(ReachError::WireFormat("too many service ports"));
-            }
+            validate_ports(ports)?;
+            validate_cidr_text(subnet)?;
             let b = subnet.as_bytes();
             let len =
                 u16::try_from(b.len()).map_err(|_| ReachError::WireFormat("subnet too long"))?;
@@ -97,10 +104,12 @@ pub(crate) fn read_capability(
         0x01 => Ok(ReachCapability::Exit),
         0x02 => {
             let subnet = read_str_u16(input, off)?;
+            validate_cidr_text(&subnet)?;
             Ok(ReachCapability::MeshOnly { subnet })
         }
         0x03 => {
             let subnet = read_str_u16(input, off)?;
+            validate_cidr_text(&subnet)?;
             let count = *input
                 .get(*off)
                 .ok_or(ReachError::WireFormat("truncated port count"))?
@@ -117,9 +126,80 @@ pub(crate) fn read_capability(
                 *off += 2;
                 ports.push(u16::from_be_bytes([bytes[0], bytes[1]]));
             }
+            validate_ports(&ports)?;
             Ok(ReachCapability::ServicePort { subnet, ports })
         }
         _ => Err(ReachError::WireFormat("unknown capability tag")),
+    }
+}
+
+fn validate_ports(ports: &[u16]) -> Result<(), ReachError> {
+    if ports.len() > MAX_SERVICE_PORTS {
+        return Err(ReachError::WireFormat("too many service ports"));
+    }
+    if ports.contains(&0) {
+        return Err(ReachError::WireFormat("service port zero is invalid"));
+    }
+    for (index, port) in ports.iter().enumerate() {
+        if ports[..index].contains(port) {
+            return Err(ReachError::WireFormat("duplicate service port"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_cidr_text(text: &str) -> Result<(), ReachError> {
+    if text.len() > 64 {
+        return Err(ReachError::WireFormat("CIDR text too long"));
+    }
+    let (ip_text, prefix_text) = text
+        .split_once('/')
+        .ok_or(ReachError::WireFormat("CIDR missing prefix"))?;
+    if prefix_text.contains('/') || prefix_text.is_empty() {
+        return Err(ReachError::WireFormat("invalid CIDR prefix"));
+    }
+    let ip: IpAddr = ip_text
+        .parse()
+        .map_err(|_| ReachError::WireFormat("invalid CIDR address"))?;
+    validate_overlay_ip(ip)?;
+    if !prefix_text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ReachError::WireFormat("invalid CIDR prefix digits"));
+    }
+    let prefix: u8 = prefix_text
+        .parse()
+        .map_err(|_| ReachError::WireFormat("invalid CIDR prefix number"))?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    if prefix > max {
+        return Err(ReachError::WireFormat("CIDR prefix too long"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_ip_text(text: &str) -> Result<IpAddr, ReachError> {
+    if text.len() > 64 {
+        return Err(ReachError::WireFormat("IP text too long"));
+    }
+    let ip: IpAddr = text
+        .parse()
+        .map_err(|_| ReachError::WireFormat("invalid IP address"))?;
+    validate_overlay_ip(ip)?;
+    Ok(ip)
+}
+
+pub(crate) fn validate_overlay_ip(ip: IpAddr) -> Result<(), ReachError> {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return Err(ReachError::WireFormat(
+            "overlay/candidate IP is not unicast",
+        ));
+    }
+    match ip {
+        IpAddr::V4(v4) if v4.is_broadcast() || v4.is_loopback() => Err(ReachError::WireFormat(
+            "overlay/candidate IPv4 is not routable unicast",
+        )),
+        IpAddr::V6(v6) if v6.is_loopback() => Err(ReachError::WireFormat(
+            "overlay/candidate IPv6 is not routable unicast",
+        )),
+        _ => Ok(()),
     }
 }
 

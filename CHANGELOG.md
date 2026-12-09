@@ -4,6 +4,18 @@ All notable changes to Vallum Protocol are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this workspace adheres to Semantic Versioning from `0.1.0`.
 
+## [Unreleased]
+
+### Changed — Reach hardening
+
+- **Breaking `vallum-reach` API hardening**: successful `ReachOfferer::accept_join` and `ReachJoiner::finish` now return `UnconfirmedReachOutcome` rather than releasing `ReachOutcome` directly. The wrapper exposes only the confirmation spark; callers must explicitly consume it with `confirm_match()` before session keys, path keys, peer metadata, or enrollment material become available. This makes accidental enrollment before human verification impossible through the normal API. Auto-Reach may confirm immediately because its PRS is already high-entropy vault-root material.
+- **Unbiased phrase generation**: the numeric channel now uses rejection sampling instead of reducing a byte modulo 99, eliminating the previous bias toward channels `1..=58`.
+- **First-write-wins rendezvous semantics**: added sans-IO `MailboxStore` enforcing one payload per `(slot_id, stage)`, byte-identical retry tolerance, conflicting-write rejection, and stage-3 burn-after-read. Added additive `MailboxResponse::Conflict` wire signaling (`0x86`) for takeover/overwrite attempts.
+- **Removed relay-shaped Reach surface**: deleted the experimental `VRR1` opaque UDP relay codecs, `relay_token`, and `relay_hint` from the Reach core. Vallum is the direct authenticated-connectivity protocol; relaying and indirection belong to external systems such as MOOR or explicitly designed application overlays, not an accidental half-specified relay inside Reach. The exchange is now explicitly versioned as `VRC3`; `VRC2` frames are rejected at the public frame boundary rather than compatibility-parsed, Reach transcript/key-schedule labels are re-domained as `v3`, and peers must upgrade together.
+- **Typed direct-path candidates**: Reach payloads now carry `ReachCandidate` values with explicit provenance (`Host`, `ServerObserved`, `Configured`, or `PortMapped`) rather than bare socket addresses. Candidate wire decoding rejects unknown provenance tags, duplicate socket addresses, invalid ports/addresses, and unrepresentable IPv6 scope/flow state. Added deterministic same-family candidate-pair ordering (`ordered_candidate_pairs`) as the first ICE-lite direct-path manager primitive; ordering is a probing heuristic, not evidence of path validity.
+- **Role- and pair-bound path probes**: replaced the one-way `VRP1` hole-punch codec with fixed-size `VRP2` challenge/response probe codecs. `ReachOutcome` now carries the peer's exchange `role` and a `path_key`; probes bind the sender role, probe kind, single-use transaction id, and a role-oriented candidate-pair identifier using the suite KDF rather than a secret-prefix hash. The codec deliberately does not claim replay protection, nomination, consent freshness, or outer-tuple validation; those remain path-manager state-machine responsibilities.
+- **Authenticated payload validation**: Reach now validates the semantic shape of decrypted enrollment fields before exposing or retransmitting them. `vallum1:` lines must have canonical tag/suite/even-hex structure; device names are bounded and control-free; tunnel CIDRs, peer IPs, capability subnets, candidate addresses must be usable unicast IP/port values; service ports must be nonzero and unique. `compile_allowed_ips` is now fallible so invalid locally constructed capabilities cannot silently compile into route policy. This closes config-injection and malformed-route paths even when the authenticated peer is hostile.
+
 ## [0.3.1] - 2026-12-08
 
 ### Dependencies

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Pure wire codecs for the blind rendezvous mailbox (`VRM1`) and opaque UDP relay (`VRR1`).
+//! Pure wire codecs and sans-IO semantics for the blind rendezvous mailbox (`VRM1`).
+
+use std::collections::HashMap;
 
 use crate::ReachError;
 
 const MAILBOX_MAGIC: &[u8; 4] = b"VRM1";
-const RELAY_MAGIC: &[u8; 4] = b"VRR1";
 
 /// Maximum encoded size of any mailbox datagram.
 pub const MAX_MAILBOX_PACKET: usize = 33_000;
@@ -46,32 +47,122 @@ pub enum MailboxResponse {
     NotFound,
     /// Caller exceeded per-source rate budget.
     RateLimited,
+    /// A different payload already occupies this `(slot_id, stage)`.
+    ///
+    /// First-write-wins is a security property of the rendezvous protocol: a
+    /// mailbox observer or racer must not be able to replace a CPace message
+    /// after the legitimate write. Re-sending byte-identical bytes remains an
+    /// idempotent retry and returns [`MailboxResponse::Ok`]; a conflicting
+    /// write is rejected.
+    Conflict,
     /// Server rejected malformed request (`code`).
     Error(u8),
 }
 
-/// Control request sent to an opaque UDP relay server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RelayRequest {
-    /// Allocate or join a shared 16-byte relay pairing token.
-    Alloc {
-        /// Ephemeral 16-byte relay token derived from the Reach session root.
-        token: [u8; 16],
-    },
+/// Result of a first-write-wins mailbox stage write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailboxPutOutcome {
+    /// The stage was empty and accepted this payload.
+    Stored,
+    /// The same bytes were re-sent; the write is an idempotent retry.
+    Retried,
+    /// Different bytes attempted to overwrite an occupied stage.
+    Conflict,
+    /// No slot capacity remains for a new slot identifier.
+    Full,
 }
 
-/// Control response returned by an opaque UDP relay server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RelayResponse {
-    /// Relay port assigned on the relay server's public IP.
-    Allocated {
-        /// UDP port where sealed Vallum packets should be sent.
-        port: u16,
-    },
-    /// Allocation denied (pool full or rate-limited).
-    Denied,
+#[derive(Debug, Default)]
+struct MailboxSlotState {
+    stages: [Option<Vec<u8>>; 3],
+}
+
+/// Sans-IO first-write-wins mailbox semantics for a rendezvous server.
+///
+/// This store deliberately has no clock, socket, or source-IP policy: those
+/// are host concerns. It encodes the protocol invariant every conforming
+/// rendezvous must enforce — one payload per `(slot_id, stage)`, identical
+/// retransmission tolerated, conflicting replacement rejected. Fetching stage
+/// 3 burns the completed slot.
+#[derive(Debug)]
+pub struct MailboxStore {
+    slots: HashMap<[u8; 32], MailboxSlotState>,
+    max_slots: usize,
+}
+
+impl MailboxStore {
+    /// Create a store bounded to `max_slots` distinct slot identifiers.
+    pub fn new(max_slots: usize) -> Self {
+        Self {
+            slots: HashMap::new(),
+            max_slots,
+        }
+    }
+
+    /// Store a stage payload under first-write-wins semantics.
+    pub fn put(
+        &mut self,
+        slot_id: [u8; 32],
+        stage: u8,
+        payload: Vec<u8>,
+    ) -> Result<MailboxPutOutcome, ReachError> {
+        if !(1..=3).contains(&stage) {
+            return Err(ReachError::WireFormat("mailbox stage must be 1..=3"));
+        }
+        if payload.len() > MAX_MAILBOX_PAYLOAD {
+            return Err(ReachError::WireFormat("mailbox payload exceeds cap"));
+        }
+        if !self.slots.contains_key(&slot_id) {
+            if self.slots.len() >= self.max_slots {
+                return Ok(MailboxPutOutcome::Full);
+            }
+            self.slots.insert(slot_id, MailboxSlotState::default());
+        }
+        let slot = self
+            .slots
+            .get_mut(&slot_id)
+            .ok_or(ReachError::WireFormat("mailbox slot missing"))?;
+        let cell = &mut slot.stages[(stage - 1) as usize];
+        match cell {
+            None => {
+                *cell = Some(payload);
+                Ok(MailboxPutOutcome::Stored)
+            }
+            Some(existing) if *existing == payload => Ok(MailboxPutOutcome::Retried),
+            Some(_) => Ok(MailboxPutOutcome::Conflict),
+        }
+    }
+
+    /// Fetch a stage payload. Stage 3 is burn-after-read and removes the slot.
+    pub fn get(&mut self, slot_id: &[u8; 32], stage: u8) -> Result<Option<Vec<u8>>, ReachError> {
+        if !(1..=3).contains(&stage) {
+            return Err(ReachError::WireFormat("mailbox stage must be 1..=3"));
+        }
+        let Some(slot) = self.slots.get_mut(slot_id) else {
+            return Ok(None);
+        };
+        let payload = slot.stages[(stage - 1) as usize].clone();
+        if payload.is_some() && stage == 3 {
+            self.slots.remove(slot_id);
+        }
+        Ok(payload)
+    }
+
+    /// Number of live slot identifiers.
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Whether the store is empty.
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+impl Default for MailboxStore {
+    fn default() -> Self {
+        Self::new(256)
+    }
 }
 
 /// Encode a [`MailboxRequest`] into wire bytes.
@@ -159,6 +250,7 @@ pub fn encode_mailbox_response(resp: &MailboxResponse) -> Result<Vec<u8>, ReachE
         }
         MailboxResponse::NotFound => out.push(0x83),
         MailboxResponse::RateLimited => out.push(0x84),
+        MailboxResponse::Conflict => out.push(0x86),
         MailboxResponse::Error(code) => {
             out.push(0x85);
             out.push(*code);
@@ -187,57 +279,7 @@ pub fn decode_mailbox_response(raw: &[u8]) -> Result<MailboxResponse, ReachError
         0x83 if raw.len() == 5 => Ok(MailboxResponse::NotFound),
         0x84 if raw.len() == 5 => Ok(MailboxResponse::RateLimited),
         0x85 if raw.len() == 6 => Ok(MailboxResponse::Error(raw[5])),
+        0x86 if raw.len() == 5 => Ok(MailboxResponse::Conflict),
         _ => Err(ReachError::WireFormat("unknown mailbox response")),
-    }
-}
-
-/// Encode a [`RelayRequest`] into wire bytes.
-pub fn encode_relay_request(req: &RelayRequest) -> Vec<u8> {
-    match req {
-        RelayRequest::Alloc { token } => {
-            let mut out = Vec::with_capacity(4 + 1 + 16);
-            out.extend_from_slice(RELAY_MAGIC);
-            out.push(0x01);
-            out.extend_from_slice(token);
-            out
-        }
-    }
-}
-
-/// Decode a [`RelayRequest`] from wire bytes.
-pub fn decode_relay_request(raw: &[u8]) -> Result<RelayRequest, ReachError> {
-    if raw.len() != 21 || &raw[..4] != RELAY_MAGIC || raw[4] != 0x01 {
-        return Err(ReachError::WireFormat("invalid relay request"));
-    }
-    let mut token = [0u8; 16];
-    token.copy_from_slice(&raw[5..21]);
-    Ok(RelayRequest::Alloc { token })
-}
-
-/// Encode a [`RelayResponse`] into wire bytes.
-pub fn encode_relay_response(resp: &RelayResponse) -> Vec<u8> {
-    let mut out = Vec::with_capacity(7);
-    out.extend_from_slice(RELAY_MAGIC);
-    match resp {
-        RelayResponse::Allocated { port } => {
-            out.push(0x81);
-            out.extend_from_slice(&port.to_be_bytes());
-        }
-        RelayResponse::Denied => out.push(0x82),
-    }
-    out
-}
-
-/// Decode a [`RelayResponse`] from wire bytes.
-pub fn decode_relay_response(raw: &[u8]) -> Result<RelayResponse, ReachError> {
-    if raw.len() < 5 || &raw[..4] != RELAY_MAGIC {
-        return Err(ReachError::WireFormat("invalid relay response"));
-    }
-    match raw[4] {
-        0x81 if raw.len() == 7 => Ok(RelayResponse::Allocated {
-            port: u16::from_be_bytes([raw[5], raw[6]]),
-        }),
-        0x82 if raw.len() == 5 => Ok(RelayResponse::Denied),
-        _ => Err(ReachError::WireFormat("invalid relay response payload")),
     }
 }

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! 3-message ephemeral hybrid PQ-KEM + CPace Reach pairing state machine and
-//! hole-punch probes.
+//! 3-message ephemeral hybrid PQ-KEM + CPace Reach pairing state machine.
 //!
-//! VRC2 replaces VRC1's directly phrase-derived bootstrap key with a pinned
-//! CPace-decaf448/SHAKE-256 exchange. CPace shares and KEM public values are
-//! public handshake values; payloads remain encrypted only after the CPace
-//! intermediate session key and hybrid KEM secret have been combined. This
-//! avoids exposing a password-verifier ciphertext that can be brute-forced
+//! VRC2 replaced VRC1's directly phrase-derived bootstrap key with a pinned
+//! CPace-decaf448/SHAKE-256 exchange. VRC3 preserves that CPace + hybrid-KEM
+//! authentication structure while removing the experimental relay token/hint
+//! surface from the encrypted payload schema. CPace shares and KEM public
+//! values are public handshake values; payloads remain encrypted only after
+//! the CPace intermediate session key and hybrid KEM secret have been combined.
+//! This avoids exposing a password-verifier ciphertext that can be brute-forced
 //! offline.
 
 use core::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use vallum_crypto::kem::derive_combined_key;
 use vallum_crypto::{
@@ -19,12 +19,15 @@ use vallum_crypto::{
     PakeSessionKey, Randomness, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS, PAKE_SHARE_SIZE,
 };
 
-use crate::capability::{read_capability, read_str_u16, write_capability, ReachCapability};
+use crate::capability::{
+    read_capability, read_str_u16, validate_cidr_text, validate_ip_text, write_capability,
+    ReachCapability,
+};
+use crate::path::{read_candidates, write_candidates, ReachCandidate, ReachRole};
 use crate::phrase::{word_at, SlotCredentials};
 use crate::ReachError;
 
-const WIRE_MAGIC: &[u8; 4] = b"VRC2";
-const PUNCH_MAGIC: &[u8; 4] = b"VRP1";
+const WIRE_MAGIC: &[u8; 4] = b"VRC3";
 
 const STAGE_M1: u8 = 0x01;
 const STAGE_M2: u8 = 0x02;
@@ -32,8 +35,6 @@ const STAGE_M3: u8 = 0x03;
 
 /// Maximum encoded size of any Reach handshake message.
 pub const MAX_REACH_MSG: usize = 32_768;
-/// Maximum endpoint candidates advertised by a peer.
-pub const MAX_CANDIDATES: usize = 16;
 /// Maximum `vallum1:` public-key line length.
 pub const MAX_PUBLIC_LINE: usize = 16_384;
 
@@ -44,9 +45,11 @@ const NONCE_LEN: usize = 24;
 pub struct JoinerPayload {
     /// Joiner's `vallum1:` public identity line.
     pub public_line: String,
-    /// Joiner's local and STUN-mapped `SocketAddr` candidates.
-    pub candidates: Vec<SocketAddr>,
-    /// Requested ZTNA capability role.
+    /// Joiner's typed direct-path candidates.
+    pub candidates: Vec<ReachCandidate>,
+    /// Requested overlay reachability scope. This describes Vallum connectivity
+    /// only; host routing, DNS, firewall, or service installation decisions are
+    /// application behavior outside the protocol exchange.
     pub requested_capability: ReachCapability,
     /// Human-readable device label.
     pub device_name: String,
@@ -57,18 +60,17 @@ pub struct JoinerPayload {
 pub struct OffererPayload {
     /// Offerer's `vallum1:` public identity line.
     pub public_line: String,
-    /// Offerer's local, explicit, and STUN-mapped `SocketAddr` candidates.
-    pub candidates: Vec<SocketAddr>,
-    /// Accepted/compiled ZTNA capability role.
+    /// Offerer's typed direct-path candidates.
+    pub candidates: Vec<ReachCandidate>,
+    /// Accepted overlay reachability scope. This does not by itself install
+    /// host routes, DNS, firewall rules, or VPN service configuration.
     pub accepted_capability: ReachCapability,
-    /// Tunnel overlay CIDR (e.g. `"10.7.0.1/20"`).
+    /// Vallum overlay interface CIDR (e.g. `"10.7.0.1/20"`).
     pub tunnel_cidr: String,
-    /// Tunnel IP assigned to the joiner (e.g. `"10.7.0.5"`).
+    /// Vallum overlay IP assigned to the joiner (e.g. `"10.7.0.5"`).
     pub peer_ip: String,
     /// Active Vallum suite identifier.
     pub suite_id: u16,
-    /// Optional relay server hint shared between peers.
-    pub relay_hint: Option<SocketAddr>,
 }
 
 /// Human-verifiable 4-digit + 2-word out-of-band confirmation derived from the final transcript.
@@ -91,17 +93,17 @@ impl fmt::Display for ConfirmationSpark {
 pub struct ReachOutcome {
     /// 32-byte authenticated session key for pairing confirmation or follow-on sealing.
     pub session_key: [u8; 32],
-    /// 32-byte key used to authenticate `VRP1` UDP hole-punch probes.
-    pub punch_key: [u8; 32],
-    /// 16-byte ephemeral opaque-relay allocation token (`VRR1`).
-    pub relay_token: [u8; 16],
+    /// 32-byte key used to authenticate `VRP2` direct-path probes.
+    pub path_key: [u8; 32],
     /// Short out-of-band confirmation string.
     pub confirmation: ConfirmationSpark,
+    /// Role this peer occupied in the Reach exchange.
+    pub role: ReachRole,
     /// Authenticated peer `vallum1:` public line.
     pub peer_public_line: String,
-    /// Authenticated peer candidate addresses.
-    pub peer_candidates: Vec<SocketAddr>,
-    /// Negotiated ZTNA capability.
+    /// Authenticated typed peer candidates.
+    pub peer_candidates: Vec<ReachCandidate>,
+    /// Negotiated overlay reachability scope.
     pub capability: ReachCapability,
     /// Tunnel overlay CIDR.
     pub tunnel_cidr: String,
@@ -109,15 +111,12 @@ pub struct ReachOutcome {
     pub assigned_ip: String,
     /// Negotiated suite identifier.
     pub suite_id: u16,
-    /// Optional relay server address.
-    pub relay_hint: Option<SocketAddr>,
 }
 
 impl Drop for ReachOutcome {
     fn drop(&mut self) {
         scrub(&mut self.session_key);
-        scrub(&mut self.punch_key);
-        scrub(&mut self.relay_token);
+        scrub(&mut self.path_key);
     }
 }
 
@@ -125,15 +124,62 @@ impl fmt::Debug for ReachOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReachOutcome")
             .field("session_key", &"[REDACTED]")
-            .field("punch_key", &"[REDACTED]")
+            .field("path_key", &"[REDACTED]")
             .field("confirmation", &self.confirmation)
+            .field("role", &self.role)
             .field("peer_candidates", &self.peer_candidates)
             .field("capability", &self.capability)
             .field("tunnel_cidr", &self.tunnel_cidr)
             .field("assigned_ip", &self.assigned_ip)
             .field("suite_id", &self.suite_id)
-            .field("relay_hint", &self.relay_hint)
             .finish()
+    }
+}
+
+/// A completed Reach exchange whose secrets are still gated behind human confirmation.
+///
+/// The type deliberately exposes only the confirmation spark. Session keys,
+/// path keys, peer metadata, and enrollment material become
+/// available only when the caller explicitly consumes the wrapper through
+/// [`UnconfirmedReachOutcome::confirm_match`]. For phrase pairing that call
+/// must mean a human compared the spark out-of-band. Auto-Reach may make the
+/// same call immediately because its PRS is already a high-entropy vault-root
+/// secret rather than a human password.
+///
+/// This cannot prove what a human did; it makes bypassing the confirmation
+/// step impossible to do accidentally through the normal API.
+pub struct UnconfirmedReachOutcome {
+    outcome: ReachOutcome,
+}
+
+impl UnconfirmedReachOutcome {
+    fn new(outcome: ReachOutcome) -> Self {
+        Self { outcome }
+    }
+
+    /// Human-verifiable confirmation spark for out-of-band comparison.
+    pub fn confirmation(&self) -> &ConfirmationSpark {
+        &self.outcome.confirmation
+    }
+
+    /// Confirm that the local and remote sparks matched and release the outcome.
+    ///
+    /// Phrase-mode callers must invoke this only after affirmative human
+    /// verification. Auto-Reach callers may invoke it immediately because the
+    /// high-entropy vault root already supplies mutual authentication.
+    pub fn confirm_match(self) -> ReachOutcome {
+        self.outcome
+    }
+
+    /// Reject the pairing without releasing any key material or peer metadata.
+    pub fn reject(self) {}
+}
+
+impl fmt::Debug for UnconfirmedReachOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnconfirmedReachOutcome")
+            .field("confirmation", &self.outcome.confirmation)
+            .finish_non_exhaustive()
     }
 }
 
@@ -159,7 +205,7 @@ impl fmt::Debug for ReachOfferer {
 impl ReachOfferer {
     /// Start a new Reach offer over `slot` and return `(state, M1)`.
     ///
-    /// VRC2 `M1` is a public handshake value containing the CPace initiator
+    /// VRC3 `M1` is a public handshake value containing the CPace initiator
     /// share and ephemeral hybrid-KEM public key. It is not encrypted under a
     /// password-derived key; authentication is established after the CPace
     /// responder share arrives in `M2`.
@@ -214,13 +260,17 @@ impl ReachOfferer {
 
     /// Process `M2` from the joining peer, invoke `build_reply` to construct policy/reply data,
     /// and emit `(outcome, M3)`.
+    ///
+    /// `build_reply` must be side-effect-free with respect to enrollment: persistent
+    /// config writes, UAPI peer insertion, firewall changes, and service activation
+    /// must happen only after the caller confirms and consumes the returned outcome.
     pub fn accept_join<F>(
         self,
         suite: &dyn CryptoSuite,
         rng: &mut dyn Randomness,
         m2: &[u8],
         build_reply: F,
-    ) -> Result<(ReachOutcome, Vec<u8>), ReachError>
+    ) -> Result<(UnconfirmedReachOutcome, Vec<u8>), ReachError>
     where
         F: FnOnce(&JoinerPayload) -> Result<OffererPayload, ReachError>,
     {
@@ -291,7 +341,7 @@ impl ReachOfferer {
         scrub(&mut k2);
         let mut root = root_res?;
         let final_res = (|| {
-            let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v2")?;
+            let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v3")?;
 
             let sealed_reply_res: Result<Vec<u8>, ReachError> = (|| {
                 let plain_reply = encode_offerer_payload(&reply)?;
@@ -324,13 +374,16 @@ impl ReachOfferer {
                 &root,
                 joiner_payload.public_line,
                 joiner_payload.candidates,
+                ReachRole::Offerer,
                 reply.accepted_capability,
                 reply.tunnel_cidr,
                 reply.peer_ip,
                 reply.suite_id,
-                reply.relay_hint,
             )?;
-            Ok::<(ReachOutcome, Vec<u8>), ReachError>((outcome, m3))
+            Ok::<(UnconfirmedReachOutcome, Vec<u8>), ReachError>((
+                UnconfirmedReachOutcome::new(outcome),
+                m3,
+            ))
         })();
         scrub(&mut root);
         let (outcome, m3) = final_res?;
@@ -487,8 +540,12 @@ impl ReachJoiner {
         ))
     }
 
-    /// Finish the exchange using `M3` from the offerer, returning [`ReachOutcome`].
-    pub fn finish(self, suite: &dyn CryptoSuite, m3: &[u8]) -> Result<ReachOutcome, ReachError> {
+    /// Finish the exchange using `M3` from the offerer, returning a confirmation-gated outcome.
+    pub fn finish(
+        self,
+        suite: &dyn CryptoSuite,
+        m3: &[u8],
+    ) -> Result<UnconfirmedReachOutcome, ReachError> {
         if suite.suite_id() != self.suite_id {
             return Err(ReachError::SuiteMismatch);
         }
@@ -500,7 +557,7 @@ impl ReachJoiner {
         let ss2 = suite.kem_decaps(&self.jsk, ct2)?;
         let tr2 = transcript_tr2(suite, &self.tr1, ct2, &self.nonce2, &nonce3);
         let mut root = derive_root(suite, &tr2, &self.k2, &ss2)?;
-        let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v2")?;
+        let mut k3 = derive_stage_key(suite, &root, b"vallum:reach:m3:v3")?;
 
         let mut aad3 = Vec::with_capacity(32 + NONCE_LEN);
         aad3.extend_from_slice(&tr2);
@@ -516,50 +573,22 @@ impl ReachJoiner {
                 &root,
                 reply.public_line,
                 reply.candidates,
+                ReachRole::Joiner,
                 reply.accepted_capability,
                 reply.tunnel_cidr,
                 reply.peer_ip,
                 reply.suite_id,
-                reply.relay_hint,
             )
+            .map(UnconfirmedReachOutcome::new)
         })();
         scrub(&mut root);
         outcome_res
     }
 }
 
-/// Encode an authenticated 36-byte hole-punch probe (`VRP1 || nonce(16) || tag(16)`).
-pub fn encode_punch_probe(
-    suite: &dyn CryptoSuite,
-    punch_key: &[u8; 32],
-    nonce: &[u8; 16],
-) -> [u8; 36] {
-    let input = frame(&[punch_key, nonce]);
-    let digest = suite.hash(b"vallum:reach:punch:v1", &input);
-    let mut out = [0u8; 36];
-    out[..4].copy_from_slice(PUNCH_MAGIC);
-    out[4..20].copy_from_slice(nonce);
-    out[20..36].copy_from_slice(&digest[..16]);
-    out
-}
-
-/// Verify an incoming 36-byte hole-punch probe against `punch_key` in constant time.
-pub fn verify_punch_probe(suite: &dyn CryptoSuite, punch_key: &[u8; 32], datagram: &[u8]) -> bool {
-    if datagram.len() != 36 || &datagram[..4] != PUNCH_MAGIC {
-        return false;
-    }
-    let nonce = &datagram[4..20];
-    let expected = suite.hash(b"vallum:reach:punch:v1", &frame(&[punch_key, nonce]));
-    let mut diff = 0u8;
-    for (&a, &b) in datagram[20..36].iter().zip(expected[..16].iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
 fn pake_ci(suite_id: u16) -> Vec<u8> {
     frame(&[
-        b"vallum:reach:pake:v2",
+        b"vallum:reach:pake:v3",
         &suite_id.to_be_bytes(),
         b"offerer",
         b"joiner",
@@ -575,7 +604,7 @@ fn derive_pake_key(
     suite.kdf(
         slot_id,
         isk.as_bytes(),
-        b"vallum:reach:pake-key:v2",
+        b"vallum:reach:pake-key:v3",
         &mut out,
     )?;
     Ok(out)
@@ -617,7 +646,7 @@ fn transcript_tr1(
         ct1,
         jpk,
     ]);
-    suite.hash(b"vallum:reach:tr1:v2", &encoded)
+    suite.hash(b"vallum:reach:tr1:v3", &encoded)
 }
 
 fn transcript_tr2(
@@ -628,7 +657,7 @@ fn transcript_tr2(
     nonce3: &[u8; NONCE_LEN],
 ) -> [u8; 32] {
     let encoded = frame(&[tr1, ct2, nonce2, nonce3]);
-    suite.hash(b"vallum:reach:tr2:v2", &encoded)
+    suite.hash(b"vallum:reach:tr2:v3", &encoded)
 }
 
 fn derive_k2(
@@ -638,9 +667,9 @@ fn derive_k2(
     pake_key: &[u8; 32],
 ) -> Result<[u8; 32], ReachError> {
     let mut kem_key = [0u8; 32];
-    derive_combined_key(suite, tr1, ss1, b"vallum:reach:kem1:v2", &mut kem_key)?;
+    derive_combined_key(suite, tr1, ss1, b"vallum:reach:kem1:v3", &mut kem_key)?;
     let mut k2 = [0u8; 32];
-    let res = suite.kdf(pake_key, &kem_key, b"vallum:reach:k2:v2", &mut k2);
+    let res = suite.kdf(pake_key, &kem_key, b"vallum:reach:k2:v3", &mut k2);
     scrub(&mut kem_key);
     res?;
     Ok(k2)
@@ -653,12 +682,12 @@ fn derive_root(
     ss2: &[vallum_crypto::SharedSecret],
 ) -> Result<[u8; 32], ReachError> {
     let mut kem_key = [0u8; 32];
-    derive_combined_key(suite, tr2, ss2, b"vallum:reach:kem2:v2", &mut kem_key)?;
+    derive_combined_key(suite, tr2, ss2, b"vallum:reach:kem2:v3", &mut kem_key)?;
     let mut root = [0u8; 32];
     let mut ikm = [0u8; 64];
     ikm[..32].copy_from_slice(k2);
     ikm[32..].copy_from_slice(&kem_key);
-    let res = suite.kdf(tr2, &ikm, b"vallum:reach:root:v2", &mut root);
+    let res = suite.kdf(tr2, &ikm, b"vallum:reach:root:v3", &mut root);
     scrub(&mut kem_key);
     scrub(&mut ikm);
     res?;
@@ -680,19 +709,17 @@ fn finalize_outcome(
     suite: &dyn CryptoSuite,
     root: &[u8; 32],
     peer_public_line: String,
-    peer_candidates: Vec<SocketAddr>,
+    peer_candidates: Vec<ReachCandidate>,
+    role: ReachRole,
     capability: ReachCapability,
     tunnel_cidr: String,
     assigned_ip: String,
     suite_id: u16,
-    relay_hint: Option<SocketAddr>,
 ) -> Result<ReachOutcome, ReachError> {
-    let session_key = derive_stage_key(suite, root, b"vallum:reach:sess:v2")?;
-    let punch_key = derive_stage_key(suite, root, b"vallum:reach:punchkey:v2")?;
-    let mut relay_token = [0u8; 16];
-    suite.kdf(&[], root, b"vallum:reach:relaytok:v2", &mut relay_token)?;
+    let session_key = derive_stage_key(suite, root, b"vallum:reach:sess:v3")?;
+    let path_key = derive_stage_key(suite, root, b"vallum:reach:pathkey:v3")?;
     let mut sas = [0u8; 4];
-    suite.kdf(&[], root, b"vallum:reach:sas:v2", &mut sas)?;
+    suite.kdf(&[], root, b"vallum:reach:sas:v3", &mut sas)?;
     let code = u16::from_be_bytes([sas[0], sas[1]]) % 10_000;
     let confirmation = ConfirmationSpark {
         digits: format!("{code:04}"),
@@ -700,16 +727,15 @@ fn finalize_outcome(
     };
     Ok(ReachOutcome {
         session_key,
-        punch_key,
-        relay_token,
+        path_key,
         confirmation,
+        role,
         peer_public_line,
         peer_candidates,
         capability,
         tunnel_cidr,
         assigned_ip,
         suite_id,
-        relay_hint,
     })
 }
 
@@ -800,6 +826,8 @@ fn read_slice_u16<'a>(buf: &'a [u8], off: &mut usize) -> Result<&'a [u8], ReachE
 }
 
 fn encode_joiner_payload(p: &JoinerPayload) -> Result<Vec<u8>, ReachError> {
+    validate_public_line(&p.public_line)?;
+    validate_device_name(&p.device_name)?;
     let mut out = Vec::with_capacity(256);
     write_str_u16(&p.public_line, MAX_PUBLIC_LINE, &mut out)?;
     write_candidates(&p.candidates, &mut out)?;
@@ -811,12 +839,11 @@ fn encode_joiner_payload(p: &JoinerPayload) -> Result<Vec<u8>, ReachError> {
 fn decode_joiner_payload(raw: &[u8]) -> Result<JoinerPayload, ReachError> {
     let mut off = 0usize;
     let public_line = read_str_u16(raw, &mut off)?;
-    if public_line.len() > MAX_PUBLIC_LINE {
-        return Err(ReachError::WireFormat("public_line too long"));
-    }
+    validate_public_line(&public_line)?;
     let candidates = read_candidates(raw, &mut off)?;
     let requested_capability = read_capability(raw, &mut off)?;
     let device_name = read_str_u16(raw, &mut off)?;
+    validate_device_name(&device_name)?;
     if off != raw.len() {
         return Err(ReachError::WireFormat("trailing bytes in JoinerPayload"));
     }
@@ -829,6 +856,12 @@ fn decode_joiner_payload(raw: &[u8]) -> Result<JoinerPayload, ReachError> {
 }
 
 fn encode_offerer_payload(p: &OffererPayload) -> Result<Vec<u8>, ReachError> {
+    validate_public_line(&p.public_line)?;
+    validate_cidr_text(&p.tunnel_cidr)?;
+    validate_ip_text(&p.peer_ip)?;
+    if p.suite_id == 0 {
+        return Err(ReachError::WireFormat("suite id zero is invalid"));
+    }
     let mut out = Vec::with_capacity(256);
     write_str_u16(&p.public_line, MAX_PUBLIC_LINE, &mut out)?;
     write_candidates(&p.candidates, &mut out)?;
@@ -836,40 +869,27 @@ fn encode_offerer_payload(p: &OffererPayload) -> Result<Vec<u8>, ReachError> {
     write_str_u16(&p.tunnel_cidr, 64, &mut out)?;
     write_str_u16(&p.peer_ip, 64, &mut out)?;
     out.extend_from_slice(&p.suite_id.to_be_bytes());
-    match p.relay_hint {
-        None => out.push(0x00),
-        Some(addr) => {
-            out.push(0x01);
-            write_sockaddr(addr, &mut out);
-        }
-    }
     Ok(out)
 }
 
 fn decode_offerer_payload(raw: &[u8]) -> Result<OffererPayload, ReachError> {
     let mut off = 0usize;
     let public_line = read_str_u16(raw, &mut off)?;
-    if public_line.len() > MAX_PUBLIC_LINE {
-        return Err(ReachError::WireFormat("public_line too long"));
-    }
+    validate_public_line(&public_line)?;
     let candidates = read_candidates(raw, &mut off)?;
     let accepted_capability = read_capability(raw, &mut off)?;
     let tunnel_cidr = read_str_u16(raw, &mut off)?;
     let peer_ip = read_str_u16(raw, &mut off)?;
+    validate_cidr_text(&tunnel_cidr)?;
+    validate_ip_text(&peer_ip)?;
     let sb = raw
         .get(off..off + 2)
         .ok_or(ReachError::WireFormat("truncated suite_id"))?;
     off += 2;
     let suite_id = u16::from_be_bytes([sb[0], sb[1]]);
-    let has_relay = *raw
-        .get(off)
-        .ok_or(ReachError::WireFormat("truncated relay flag"))?;
-    off += 1;
-    let relay_hint = match has_relay {
-        0x00 => None,
-        0x01 => Some(read_sockaddr(raw, &mut off)?),
-        _ => return Err(ReachError::WireFormat("invalid relay flag")),
-    };
+    if suite_id == 0 {
+        return Err(ReachError::WireFormat("suite id zero is invalid"));
+    }
     if off != raw.len() {
         return Err(ReachError::WireFormat("trailing bytes in OffererPayload"));
     }
@@ -880,8 +900,48 @@ fn decode_offerer_payload(raw: &[u8]) -> Result<OffererPayload, ReachError> {
         tunnel_cidr,
         peer_ip,
         suite_id,
-        relay_hint,
     })
+}
+
+fn validate_public_line(line: &str) -> Result<(), ReachError> {
+    if line.len() > MAX_PUBLIC_LINE {
+        return Err(ReachError::WireFormat("public_line too long"));
+    }
+    // `vallum1` lines are canonical hex/colon text. Enforcing the structural
+    // shape here keeps quotes, whitespace, and TOML/control characters out of
+    // downstream host configuration even when the authenticated peer is hostile.
+    let fields: Vec<&str> = line.split(':').collect();
+    if fields.len() != 4 || fields[0] != "vallum1" {
+        return Err(ReachError::WireFormat("invalid vallum1 public line shape"));
+    }
+    let suite = fields[1];
+    if suite.is_empty() || suite.len() > 4 || !suite.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ReachError::WireFormat("invalid public line suite field"));
+    }
+    let even_hex = |text: &str| {
+        !text.is_empty()
+            && text.len().is_multiple_of(2)
+            && text.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if !even_hex(fields[2]) {
+        return Err(ReachError::WireFormat("invalid public line KEM hex"));
+    }
+    if fields[3] != "-" && !even_hex(fields[3]) {
+        return Err(ReachError::WireFormat("invalid public line signing hex"));
+    }
+    Ok(())
+}
+
+fn validate_device_name(name: &str) -> Result<(), ReachError> {
+    if name.is_empty() || name.len() > 128 {
+        return Err(ReachError::WireFormat("invalid device name length"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ReachError::WireFormat(
+            "device name contains control characters",
+        ));
+    }
+    Ok(())
 }
 
 fn write_str_u16(s: &str, max_len: usize, out: &mut Vec<u8>) -> Result<(), ReachError> {
@@ -893,75 +953,4 @@ fn write_str_u16(s: &str, max_len: usize, out: &mut Vec<u8>) -> Result<(), Reach
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(b);
     Ok(())
-}
-
-fn write_candidates(cands: &[SocketAddr], out: &mut Vec<u8>) -> Result<(), ReachError> {
-    if cands.len() > MAX_CANDIDATES {
-        return Err(ReachError::WireFormat("too many candidates"));
-    }
-    out.push(cands.len() as u8);
-    for &addr in cands {
-        write_sockaddr(addr, out);
-    }
-    Ok(())
-}
-
-fn read_candidates(raw: &[u8], off: &mut usize) -> Result<Vec<SocketAddr>, ReachError> {
-    let count = *raw
-        .get(*off)
-        .ok_or(ReachError::WireFormat("truncated candidate count"))? as usize;
-    *off += 1;
-    if count > MAX_CANDIDATES {
-        return Err(ReachError::WireFormat("too many candidates"));
-    }
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        out.push(read_sockaddr(raw, off)?);
-    }
-    Ok(out)
-}
-
-fn write_sockaddr(addr: SocketAddr, out: &mut Vec<u8>) {
-    match addr.ip() {
-        IpAddr::V4(v4) => {
-            out.push(0x04);
-            out.extend_from_slice(&v4.octets());
-            out.extend_from_slice(&addr.port().to_be_bytes());
-        }
-        IpAddr::V6(v6) => {
-            out.push(0x06);
-            out.extend_from_slice(&v6.octets());
-            out.extend_from_slice(&addr.port().to_be_bytes());
-        }
-    }
-}
-
-fn read_sockaddr(raw: &[u8], off: &mut usize) -> Result<SocketAddr, ReachError> {
-    let fam = *raw
-        .get(*off)
-        .ok_or(ReachError::WireFormat("truncated addr family"))?;
-    *off += 1;
-    match fam {
-        0x04 => {
-            let b = raw
-                .get(*off..*off + 6)
-                .ok_or(ReachError::WireFormat("truncated IPv4 candidate"))?;
-            *off += 6;
-            let ip = Ipv4Addr::new(b[0], b[1], b[2], b[3]);
-            let port = u16::from_be_bytes([b[4], b[5]]);
-            Ok(SocketAddr::new(IpAddr::V4(ip), port))
-        }
-        0x06 => {
-            let b = raw
-                .get(*off..*off + 18)
-                .ok_or(ReachError::WireFormat("truncated IPv6 candidate"))?;
-            *off += 18;
-            let mut octets = [0u8; 16];
-            octets.copy_from_slice(&b[..16]);
-            let ip = Ipv6Addr::from(octets);
-            let port = u16::from_be_bytes([b[16], b[17]]);
-            Ok(SocketAddr::new(IpAddr::V6(ip), port))
-        }
-        _ => Err(ReachError::WireFormat("unknown addr family")),
-    }
 }

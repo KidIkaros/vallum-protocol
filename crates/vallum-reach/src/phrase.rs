@@ -39,7 +39,7 @@ impl fmt::Display for ReachPhrase {
 }
 
 /// Blinded mailbox address and password-related string (`PRS`) used by the
-/// VRC2 CPace pairing exchange.
+/// current CPace pairing exchange.
 ///
 /// For human phrases the PRS is the exact canonical lowercase phrase
 /// (`NN-word1-word2`). For zero-prompt Auto-Reach it is a window-bound
@@ -80,12 +80,29 @@ pub const fn epoch_window(unix_secs: u64) -> u64 {
 }
 
 /// Sample a fresh `<1..=99>-<word1>-<word2>` pairing phrase (~22.6 bits + live PAKE/KEM).
+///
+/// The channel uses rejection sampling: reducing a byte modulo 99 would make
+/// channels `1..=58` slightly more likely than `59..=99` because 256 is not a
+/// multiple of 99. Values `198..=255` are redrawn so every channel has exactly
+/// two accepted byte representatives. The two word positions index a 256-word
+/// list directly and are already unbiased.
 pub fn generate_phrase(rng: &mut dyn Randomness) -> ReachPhrase {
-    let mut raw = [0u8; 4];
+    const CHANNEL_ACCEPT_BELOW: u8 = 198; // 2 * 99, the largest multiple of 99 below 256
+
+    let channel = loop {
+        let mut byte = [0u8; 1];
+        rng.fill(&mut byte);
+        if byte[0] < CHANNEL_ACCEPT_BELOW {
+            let channel = (byte[0] % MAX_CHANNEL) + MIN_CHANNEL;
+            scrub(&mut byte);
+            break channel;
+        }
+        scrub(&mut byte);
+    };
+    let mut raw = [0u8; 2];
     rng.fill(&mut raw);
-    let channel = (raw[0] % MAX_CHANNEL) + MIN_CHANNEL;
-    let word1 = WORDLIST[raw[1] as usize];
-    let word2 = WORDLIST[raw[2] as usize];
+    let word1 = WORDLIST[raw[0] as usize];
+    let word2 = WORDLIST[raw[1] as usize];
     scrub(&mut raw);
     ReachPhrase {
         channel,

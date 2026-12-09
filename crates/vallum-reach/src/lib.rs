@@ -3,8 +3,8 @@
 //! # vallum-reach
 //!
 //! Pure sans-IO zero-trust peer discovery, 3-word pairing, capability
-//! compilation, self-certifying DNS fingerprint verification, and rendezvous
-//! / relay wire codecs (ADR-0061).
+//! compilation, self-certifying DNS fingerprint verification, and blind
+//! rendezvous mailbox codecs plus typed direct-path candidate ordering.
 //!
 //! This crate depends solely on [`vallum_crypto`] and contains no OS network
 //! I/O and `#![forbid(unsafe_code)]`.
@@ -17,28 +17,39 @@ use core::fmt;
 use vallum_crypto::{AeadError, KdfError, KemError, PakeError};
 
 pub mod capability;
+pub mod checklist;
 pub mod dns;
 pub mod exchange;
 pub mod mailbox;
+pub mod path;
 pub mod phrase;
+pub mod probe;
 
 pub use capability::{compile_allowed_ips, ReachCapability, MAX_SERVICE_PORTS};
+pub use checklist::{PairState, PathAction, PathChecklist};
 pub use dns::{
     format_dns_txt, parse_dns_txt, public_line_fingerprint, verify_public_line, DnsReachRecord,
 };
 pub use exchange::{
-    encode_punch_probe, verify_punch_probe, ConfirmationSpark, JoinerPayload, OffererPayload,
-    ReachJoiner, ReachOfferer, ReachOutcome, MAX_CANDIDATES, MAX_PUBLIC_LINE, MAX_REACH_MSG,
+    ConfirmationSpark, JoinerPayload, OffererPayload, ReachJoiner, ReachOfferer, ReachOutcome,
+    UnconfirmedReachOutcome, MAX_PUBLIC_LINE, MAX_REACH_MSG,
 };
 pub use mailbox::{
-    decode_mailbox_request, decode_mailbox_response, decode_relay_request, decode_relay_response,
-    encode_mailbox_request, encode_mailbox_response, encode_relay_request, encode_relay_response,
-    MailboxRequest, MailboxResponse, RelayRequest, RelayResponse, MAX_MAILBOX_PACKET,
-    MAX_MAILBOX_PAYLOAD,
+    decode_mailbox_request, decode_mailbox_response, encode_mailbox_request,
+    encode_mailbox_response, MailboxPutOutcome, MailboxRequest, MailboxResponse, MailboxStore,
+    MAX_MAILBOX_PACKET, MAX_MAILBOX_PAYLOAD,
+};
+pub use path::{
+    ordered_candidate_pairs, CandidatePair, CandidateProvenance, ReachCandidate, ReachRole,
+    MAX_CANDIDATES,
 };
 pub use phrase::{
     derive_auto_slot, derive_phrase_slot, epoch_window, generate_phrase, lookup_word, parse_phrase,
     word_at, ReachPhrase, SlotCredentials, EPOCH_WINDOW_SECS, MAX_CHANNEL, MIN_CHANNEL, WORDLIST,
+};
+pub use probe::{
+    candidate_pair_id, decode_path_probe, encode_path_probe, verify_path_probe, PathProbe,
+    PathProbeKind, PATH_PROBE_LEN, PATH_PROBE_TRANSACTION_LEN,
 };
 
 /// Structured error surfaced by sans-IO Reach operations.
@@ -131,11 +142,11 @@ mod tests {
 
     fn test_join_payload() -> JoinerPayload {
         JoinerPayload {
-            public_line: "vallum1:0x0006:joiner:test".into(),
-            candidates: vec![SocketAddr::new(
+            public_line: "vallum1:0006:aa:-".into(),
+            candidates: vec![ReachCandidate::host(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)),
                 40002,
-            )],
+            ))],
             requested_capability: ReachCapability::Exit,
             device_name: "laptop".into(),
         }
@@ -143,18 +154,17 @@ mod tests {
 
     fn test_offer_payload(suite_id: u16) -> OffererPayload {
         OffererPayload {
-            public_line: "vallum1:0x0006:offerer:test".into(),
-            candidates: vec![SocketAddr::new(
+            public_line: "vallum1:0006:bb:-".into(),
+            candidates: vec![ReachCandidate::host(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
                 51820,
-            )],
+            ))],
             accepted_capability: ReachCapability::MeshOnly {
                 subnet: "10.7.0.0/20".into(),
             },
             tunnel_cidr: "10.7.0.1/20".into(),
             peer_ip: "10.7.0.5".into(),
             suite_id,
-            relay_hint: None,
         }
     }
 
@@ -198,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn three_message_exchange_and_punch_probe_succeed_and_reject_tamper() {
+    fn three_message_exchange_and_path_probes_succeed_and_reject_tamper() {
         let suite = Suite::PostLatticeDual;
         let mut rng_a = DeterministicRng(1001);
         let mut rng_b = DeterministicRng(2002);
@@ -209,16 +219,16 @@ mod tests {
         let slot_b = derive_phrase_slot(&suite, &phrase, win).expect("slot_b");
 
         let join_payload = JoinerPayload {
-            public_line: "vallum1:0x0006:joiner:test".into(),
-            candidates: vec![SocketAddr::new(
+            public_line: "vallum1:0006:aa:-".into(),
+            candidates: vec![ReachCandidate::host(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2)),
                 40002,
-            )],
+            ))],
             requested_capability: ReachCapability::Exit,
             device_name: "laptop".into(),
         };
 
-        // VRC2 wrong-password behavior: the joiner completes CPace locally
+        // VRC3 wrong-password behavior: the joiner completes CPace locally
         // (no password-specific oracle), but the resulting key is wrong, so
         // the offerer rejects the encrypted M2 payload. Keep the rendezvous
         // slot identical while changing only the PRS, modeling an online guess
@@ -247,32 +257,37 @@ mod tests {
             .is_err());
 
         let (offerer, m1) = ReachOfferer::start(&suite, &mut rng_a, &slot_a).expect("start");
-        assert_eq!(&m1[..4], b"VRC2");
+        assert_eq!(&m1[..4], b"VRC3");
+
+        // The relay-shaped 0.3.x layout used VRC2. VRC3 rejects it at the
+        // public frame boundary rather than attempting compatibility parsing.
+        let mut legacy_m1 = m1.clone();
+        legacy_m1[..4].copy_from_slice(b"VRC2");
+        assert!(
+            ReachJoiner::accept_offer(&suite, &mut rng_b, &slot_b, &legacy_m1, &join_payload,)
+                .is_err()
+        );
 
         let (joiner, m2) =
             ReachJoiner::accept_offer(&suite, &mut rng_b, &slot_b, &m1, &join_payload)
                 .expect("accept_offer");
-        assert_eq!(&m2[..4], b"VRC2");
+        assert_eq!(&m2[..4], b"VRC3");
 
         let (out_a, mut m3) = offerer
             .accept_join(&suite, &mut rng_a, &m2, |jp| {
                 assert_eq!(jp.device_name, "laptop");
                 Ok(OffererPayload {
-                    public_line: "vallum1:0x0006:offerer:test".into(),
-                    candidates: vec![SocketAddr::new(
+                    public_line: "vallum1:0006:bb:-".into(),
+                    candidates: vec![ReachCandidate::host(SocketAddr::new(
                         IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
                         51820,
-                    )],
+                    ))],
                     accepted_capability: ReachCapability::MeshOnly {
                         subnet: "10.7.0.0/20".into(),
                     },
                     tunnel_cidr: "10.7.0.1/20".into(),
                     peer_ip: "10.7.0.5".into(),
                     suite_id: suite.suite_id(),
-                    relay_hint: Some(SocketAddr::new(
-                        IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
-                        51822,
-                    )),
                 })
             })
             .expect("accept_join");
@@ -284,13 +299,16 @@ mod tests {
         m3[last] ^= 0x01;
         // Consume joiner on good M3 after checking error expectation separately via second exchange
         let out_b = joiner.finish(&suite, &m3).expect("finish");
+        assert_eq!(out_a.confirmation(), out_b.confirmation());
+        let out_a = out_a.confirm_match();
+        let out_b = out_b.confirm_match();
 
         assert_eq!(out_a.session_key, out_b.session_key);
-        assert_eq!(out_a.punch_key, out_b.punch_key);
-        assert_eq!(out_a.relay_token, out_b.relay_token);
-        assert_eq!(out_a.confirmation, out_b.confirmation);
-        assert_eq!(out_a.peer_public_line, "vallum1:0x0006:joiner:test");
-        assert_eq!(out_b.peer_public_line, "vallum1:0x0006:offerer:test");
+        assert_eq!(out_a.path_key, out_b.path_key);
+        assert_eq!(out_a.role, ReachRole::Offerer);
+        assert_eq!(out_b.role, ReachRole::Joiner);
+        assert_eq!(out_a.peer_public_line, "vallum1:0006:aa:-");
+        assert_eq!(out_b.peer_public_line, "vallum1:0006:bb:-");
         assert_eq!(out_b.assigned_ip, "10.7.0.5");
 
         // Verify tampered M3 is rejected on a fresh joiner
@@ -302,16 +320,86 @@ mod tests {
         let _ = m2_2;
         assert!(joiner2.finish(&suite, &bad_m3).is_err());
 
-        // Punch probe round-trip & 1-bit tamper rejection
-        let nonce = [0x11u8; 16];
-        let mut probe = encode_punch_probe(&suite, &out_a.punch_key, &nonce);
-        assert!(verify_punch_probe(&suite, &out_b.punch_key, &probe));
-        probe[35] ^= 0x01;
-        assert!(!verify_punch_probe(&suite, &out_b.punch_key, &probe));
+        // VRP2 challenge/response round-trip, direction separation, wrong-pair
+        // rejection, wrong-transaction rejection, and one-bit tamper rejection.
+        let pair = CandidatePair::new(out_b.peer_candidates[0], out_a.peer_candidates[0]);
+        let transaction = [0x11u8; PATH_PROBE_TRANSACTION_LEN];
+        let challenge = encode_path_probe(
+            &suite,
+            &out_a.path_key,
+            ReachRole::Offerer,
+            PathProbeKind::Challenge,
+            &transaction,
+            &pair,
+        )
+        .expect("encode challenge");
+        let decoded = decode_path_probe(&suite, &out_b.path_key, ReachRole::Offerer, &challenge)
+            .expect("challenge authenticates for offerer sender role");
+        assert_eq!(decoded.kind, PathProbeKind::Challenge);
+        assert_eq!(decoded.transaction, transaction);
+        assert_eq!(
+            decoded.pair_id,
+            candidate_pair_id(&suite, &pair).expect("pair id")
+        );
+        assert!(
+            decode_path_probe(&suite, &out_b.path_key, ReachRole::Joiner, &challenge,).is_none()
+        );
+
+        let mut wrong_kind = challenge;
+        wrong_kind[4] = 0x7f;
+        assert!(
+            decode_path_probe(&suite, &out_b.path_key, ReachRole::Offerer, &wrong_kind,).is_none()
+        );
+
+        let response = encode_path_probe(
+            &suite,
+            &out_b.path_key,
+            ReachRole::Joiner,
+            PathProbeKind::Response,
+            &transaction,
+            &pair,
+        )
+        .expect("encode response");
+        assert!(verify_path_probe(
+            &suite,
+            &out_a.path_key,
+            ReachRole::Joiner,
+            PathProbeKind::Response,
+            &transaction,
+            &pair,
+            &response,
+        ));
+
+        let mut wrong_pair = pair;
+        wrong_pair.joiner.address.set_port(40003);
+        assert!(!verify_path_probe(
+            &suite,
+            &out_a.path_key,
+            ReachRole::Joiner,
+            PathProbeKind::Response,
+            &transaction,
+            &wrong_pair,
+            &response,
+        ));
+        let wrong_transaction = [0x12u8; PATH_PROBE_TRANSACTION_LEN];
+        assert!(!verify_path_probe(
+            &suite,
+            &out_a.path_key,
+            ReachRole::Joiner,
+            PathProbeKind::Response,
+            &wrong_transaction,
+            &pair,
+            &response,
+        ));
+        let mut tampered = response;
+        tampered[PATH_PROBE_LEN - 1] ^= 0x01;
+        assert!(
+            decode_path_probe(&suite, &out_a.path_key, ReachRole::Joiner, &tampered,).is_none()
+        );
     }
 
     #[test]
-    fn auto_slot_vrc2_roundtrip_and_public_wire_layout() {
+    fn auto_slot_vrc3_roundtrip_and_public_wire_layout() {
         let suite = Suite::PostLatticeDual;
         let mut rng_a = DeterministicRng(3003);
         let mut rng_b = DeterministicRng(4004);
@@ -321,7 +409,7 @@ mod tests {
         let slot_b = derive_auto_slot(&suite, &root, win).expect("auto slot b");
 
         let (offerer, m1) = ReachOfferer::start(&suite, &mut rng_a, &slot_a).expect("start");
-        assert_eq!(&m1[..4], b"VRC2");
+        assert_eq!(&m1[..4], b"VRC3");
         assert_eq!(u16::from_be_bytes([m1[31], m1[32]]), 56);
         assert_eq!(
             m1.len(),
@@ -332,7 +420,7 @@ mod tests {
         let (joiner, m2) =
             ReachJoiner::accept_offer(&suite, &mut rng_b, &slot_b, &m1, &test_join_payload())
                 .expect("accept_offer");
-        assert_eq!(&m2[..4], b"VRC2");
+        assert_eq!(&m2[..4], b"VRC3");
         assert_eq!(u16::from_be_bytes([m2[29], m2[30]]), 56);
 
         let (out_a, m3) = offerer
@@ -340,10 +428,12 @@ mod tests {
                 Ok(test_offer_payload(suite.suite_id()))
             })
             .expect("accept_join");
-        assert_eq!(&m3[..4], b"VRC2");
+        assert_eq!(&m3[..4], b"VRC3");
         let out_b = joiner.finish(&suite, &m3).expect("finish");
+        assert_eq!(out_a.confirmation(), out_b.confirmation());
+        let out_a = out_a.confirm_match();
+        let out_b = out_b.confirm_match();
         assert_eq!(out_a.session_key, out_b.session_key);
-        assert_eq!(out_a.confirmation, out_b.confirmation);
     }
 
     #[test]
@@ -428,7 +518,147 @@ mod tests {
     }
 
     #[test]
-    fn malformed_vrc2_public_framing_is_rejected() {
+    fn typed_candidates_round_trip_and_reject_ambiguous_wire_input() {
+        let candidates = vec![
+            ReachCandidate::host("192.0.2.10:40000".parse().expect("addr")),
+            ReachCandidate::server_observed("198.51.100.20:40001".parse().expect("addr")),
+            ReachCandidate::configured("203.0.113.30:40002".parse().expect("addr")),
+            ReachCandidate::port_mapped("203.0.113.31:40003".parse().expect("addr")),
+        ];
+        let mut encoded = Vec::new();
+        crate::path::write_candidates(&candidates, &mut encoded).expect("encode candidates");
+        let mut off = 0usize;
+        let decoded = crate::path::read_candidates(&encoded, &mut off).expect("decode candidates");
+        assert_eq!(decoded, candidates);
+        assert_eq!(off, encoded.len());
+
+        // Unknown provenance tags are not forward-compatible extension space:
+        // they are rejected so a peer cannot smuggle unknown candidate semantics.
+        let bad = vec![1u8, 0x99, 0x04, 192, 0, 2, 1, 0x9c, 0x40];
+        let mut off = 0usize;
+        assert!(crate::path::read_candidates(&bad, &mut off).is_err());
+
+        // IPv6 scope/flow state cannot be represented in the candidate wire
+        // format, and v4-mapped IPv6 would make family-pairing semantics ambiguous.
+        for rejected in ["[fe80::1%3]:40010", "[::ffff:192.0.2.9]:40010"] {
+            assert!(crate::path::write_candidates(
+                &[ReachCandidate::host(
+                    rejected.parse().expect("rejected addr")
+                )],
+                &mut Vec::new(),
+            )
+            .is_err());
+        }
+
+        // The same socket may not be repeated under different provenance labels.
+        let dup = "198.51.100.44:4444".parse().expect("dup addr");
+        let mut encoded = Vec::new();
+        assert!(crate::path::write_candidates(
+            &[
+                ReachCandidate::host(dup),
+                ReachCandidate::server_observed(dup),
+            ],
+            &mut encoded,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn candidate_pair_ordering_is_deterministic_family_filtered_and_role_oriented() {
+        let offerer_host = ReachCandidate::host("192.0.2.1:40001".parse().expect("addr"));
+        let offerer_observed =
+            ReachCandidate::server_observed("198.51.100.1:40001".parse().expect("addr"));
+        let offerer_v6 = ReachCandidate::host("[2001:db8::1]:40001".parse().expect("addr"));
+        let joiner_host = ReachCandidate::host("192.0.2.2:40002".parse().expect("addr"));
+        let joiner_configured =
+            ReachCandidate::configured("203.0.113.2:40002".parse().expect("addr"));
+        let joiner_v6 = ReachCandidate::host("[2001:db8::2]:40002".parse().expect("addr"));
+
+        let offerer = [offerer_observed, offerer_host, offerer_v6];
+        let joiner = [joiner_configured, joiner_host, joiner_v6];
+        let forward = ordered_candidate_pairs(&offerer, &joiner).expect("pairs");
+        let reversed_input = ordered_candidate_pairs(
+            &[offerer_v6, offerer_host, offerer_observed],
+            &[joiner_v6, joiner_host, joiner_configured],
+        )
+        .expect("pairs reversed input");
+        assert_eq!(forward, reversed_input);
+
+        assert!(forward
+            .iter()
+            .all(|pair| pair.offerer.address.is_ipv4() == pair.joiner.address.is_ipv4()));
+        assert_eq!(
+            forward.len(),
+            5,
+            "four IPv4 combinations plus one IPv6 pair"
+        );
+
+        let first = forward[0];
+        assert_eq!(first.offerer.provenance, CandidateProvenance::Host);
+        assert_eq!(first.joiner.provenance, CandidateProvenance::Host);
+        for pair in forward.windows(2) {
+            assert!(pair[0].priority() >= pair[1].priority());
+        }
+
+        let oriented = CandidatePair::new(offerer_host, joiner_configured);
+        let incorrectly_swapped = CandidatePair::new(joiner_configured, offerer_host);
+        assert_ne!(
+            oriented.priority(),
+            incorrectly_swapped.priority(),
+            "pair priority is role-oriented; both peers must keep offerer/joiner order"
+        );
+    }
+
+    #[test]
+    fn authenticated_payload_fields_are_semantically_validated() {
+        let suite = Suite::PostLatticeDual;
+        let root = [0x77u8; 32];
+        let win = epoch_window(1_733_600_000);
+        let slot = derive_auto_slot(&suite, &root, win).expect("slot");
+
+        let mut rng_a = DeterministicRng(1111);
+        let mut rng_b = DeterministicRng(2222);
+        let (offerer, m1) = ReachOfferer::start(&suite, &mut rng_a, &slot).expect("start");
+
+        let mut bad_join = test_join_payload();
+        bad_join.public_line = "vallum1:0006:aa:\"".into();
+        assert!(ReachJoiner::accept_offer(&suite, &mut rng_b, &slot, &m1, &bad_join).is_err());
+
+        let mut bad_join = test_join_payload();
+        bad_join.candidates[0].address.set_port(0);
+        assert!(ReachJoiner::accept_offer(&suite, &mut rng_b, &slot, &m1, &bad_join).is_err());
+
+        let (_joiner, m2) =
+            ReachJoiner::accept_offer(&suite, &mut rng_b, &slot, &m1, &test_join_payload())
+                .expect("valid join payload");
+        let mut bad_offer = test_offer_payload(suite.suite_id());
+        bad_offer.tunnel_cidr = "10.7.0.1/20\"[evil]".into();
+        assert!(offerer
+            .accept_join(&suite, &mut rng_a, &m2, |_| Ok(bad_offer))
+            .is_err());
+
+        assert!(compile_allowed_ips(
+            &ReachCapability::MeshOnly {
+                subnet: "10.7.0.0/20\"[evil]".into(),
+            },
+            false,
+            "10.7.0.5",
+        )
+        .is_err());
+        assert!(compile_allowed_ips(
+            &ReachCapability::ServicePort {
+                subnet: "10.7.0.0/20".into(),
+                ports: vec![0],
+            },
+            false,
+            "10.7.0.5",
+        )
+        .is_err());
+        assert!(compile_allowed_ips(&ReachCapability::Exit, true, "10.7.0.5\"[evil]").is_err());
+    }
+
+    #[test]
+    fn malformed_vrc3_public_framing_is_rejected() {
         let suite = Suite::PostLatticeDual;
         let mut rng_a = DeterministicRng(7001);
         let mut rng_b = DeterministicRng(8002);
@@ -465,9 +695,56 @@ mod tests {
     }
 
     #[test]
+    fn phrase_channel_rejection_sampling_rejects_out_of_range_bytes() {
+        struct SeqRng<'a> {
+            bytes: &'a [u8],
+        }
+        impl Randomness for SeqRng<'_> {
+            fn fill(&mut self, dst: &mut [u8]) {
+                for b in dst {
+                    assert!(!self.bytes.is_empty());
+                    *b = self.bytes[0];
+                    self.bytes = &self.bytes[1..];
+                }
+            }
+        }
+
+        // 255 and 198 are rejected; 197 is accepted and maps to channel 99.
+        let mut rng = SeqRng {
+            bytes: &[255, 198, 197, 0, 1],
+        };
+        let phrase = generate_phrase(&mut rng);
+        assert_eq!(phrase.channel, 99);
+        assert!(rng.bytes.is_empty());
+    }
+
+    #[test]
+    fn mailbox_store_is_first_write_wins_and_burns_stage_three() {
+        let slot_id = [0x42; 32];
+        let mut store = MailboxStore::new(2);
+        assert_eq!(
+            store.put(slot_id, 1, b"one".to_vec()).unwrap(),
+            MailboxPutOutcome::Stored
+        );
+        assert_eq!(
+            store.put(slot_id, 1, b"one".to_vec()).unwrap(),
+            MailboxPutOutcome::Retried
+        );
+        assert_eq!(
+            store.put(slot_id, 1, b"evil".to_vec()).unwrap(),
+            MailboxPutOutcome::Conflict
+        );
+        assert_eq!(store.get(&slot_id, 1).unwrap(), Some(b"one".to_vec()));
+
+        store.put(slot_id, 3, b"final".to_vec()).unwrap();
+        assert_eq!(store.get(&slot_id, 3).unwrap(), Some(b"final".to_vec()));
+        assert!(store.is_empty(), "fetching stage 3 burns the slot");
+    }
+
+    #[test]
     fn dns_and_mailbox_and_capability_compilers() {
         let suite = Suite::PostLatticeDual;
-        let line = "vallum1:0x0006:abc:def";
+        let line = "vallum1:0006:abcd:def0";
         let fp = public_line_fingerprint(&suite, line);
         let txt = format_dns_txt(&fp, "vpn.example.com:51820");
         let mut rec = parse_dns_txt(&txt).expect("parse txt");
@@ -488,28 +765,22 @@ mod tests {
             decode_mailbox_request(&encode_mailbox_request(&put).unwrap()).unwrap(),
             put
         );
-        let resp = MailboxResponse::Payload(vec![9, 8, 7]);
-        assert_eq!(
-            decode_mailbox_response(&encode_mailbox_response(&resp).unwrap()).unwrap(),
-            resp
-        );
-        let rreq = RelayRequest::Alloc { token: [0x33; 16] };
-        assert_eq!(
-            decode_relay_request(&encode_relay_request(&rreq)).unwrap(),
-            rreq
-        );
-        let rresp = RelayResponse::Allocated { port: 52005 };
-        assert_eq!(
-            decode_relay_response(&encode_relay_response(&rresp)).unwrap(),
-            rresp
-        );
+        for resp in [
+            MailboxResponse::Payload(vec![9, 8, 7]),
+            MailboxResponse::Conflict,
+        ] {
+            assert_eq!(
+                decode_mailbox_response(&encode_mailbox_response(&resp).unwrap()).unwrap(),
+                resp
+            );
+        }
 
         assert_eq!(
-            compile_allowed_ips(&ReachCapability::Exit, true, "10.7.0.5"),
+            compile_allowed_ips(&ReachCapability::Exit, true, "10.7.0.5").expect("offerer compile"),
             vec!["10.7.0.5/32"]
         );
         assert_eq!(
-            compile_allowed_ips(&ReachCapability::Exit, false, "10.7.0.5"),
+            compile_allowed_ips(&ReachCapability::Exit, false, "10.7.0.5").expect("joiner compile"),
             vec!["0.0.0.0/0", "::/0"]
         );
         assert_eq!(
@@ -519,7 +790,8 @@ mod tests {
                 },
                 false,
                 "10.7.0.5",
-            ),
+            )
+            .expect("mesh compile"),
             vec!["10.7.0.0/20"]
         );
         assert_eq!(
@@ -530,7 +802,8 @@ mod tests {
                 },
                 false,
                 "10.7.0.5",
-            ),
+            )
+            .expect("service compile"),
             vec!["10.7.0.1/32"]
         );
     }
@@ -545,16 +818,16 @@ mod tests {
         let slot = derive_phrase_slot(&suite, &phrase, win).expect("slot");
 
         // Suite 0x0006/0x0007 signed vallum1: lines are ~10.7 KB (~11 KB)
-        let joiner_line = format!("vallum1:0x0006:{}", "a".repeat(11_000));
-        let offerer_line = format!("vallum1:0x0006:{}", "b".repeat(11_000));
+        let joiner_line = format!("vallum1:0006:{}:-", "a".repeat(11_000));
+        let offerer_line = format!("vallum1:0006:{}:-", "b".repeat(11_000));
 
         let (offerer, m1) = ReachOfferer::start(&suite, &mut rng_a, &slot).expect("start");
         let join_payload = JoinerPayload {
             public_line: joiner_line.clone(),
-            candidates: vec![SocketAddr::new(
+            candidates: vec![ReachCandidate::host(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10)),
                 45000,
-            )],
+            ))],
             requested_capability: ReachCapability::MeshOnly {
                 subnet: "10.7.0.0/20".into(),
             },
@@ -577,23 +850,25 @@ mod tests {
             .accept_join(&suite, &mut rng_a, &m2, |_| {
                 Ok(OffererPayload {
                     public_line: offerer_line.clone(),
-                    candidates: vec![SocketAddr::new(
+                    candidates: vec![ReachCandidate::host(SocketAddr::new(
                         IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
                         51820,
-                    )],
+                    ))],
                     accepted_capability: ReachCapability::MeshOnly {
                         subnet: "10.7.0.0/20".into(),
                     },
                     tunnel_cidr: "10.7.0.1/20".into(),
                     peer_ip: "10.7.0.5".into(),
                     suite_id: suite.suite_id(),
-                    relay_hint: None,
                 })
             })
             .expect("accept_join");
         assert!(m3.len() <= MAX_REACH_MSG);
 
         let out_b = joiner.finish(&suite, &m3).expect("finish");
+        assert_eq!(out_a.confirmation(), out_b.confirmation());
+        let out_a = out_a.confirm_match();
+        let out_b = out_b.confirm_match();
         assert_eq!(out_a.session_key, out_b.session_key);
         assert_eq!(out_a.peer_public_line, joiner_line);
         assert_eq!(out_b.peer_public_line, offerer_line);
