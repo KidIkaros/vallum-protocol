@@ -147,6 +147,7 @@ pub struct MigrationValidator {
     active_offerer: SocketAddr,
     active_joiner: SocketAddr,
     active_epoch: u64,
+    active_exact_id: [u8; 16],
     validation_attempts: u8,
     outstanding: Option<OutstandingMigration>,
     budgets: Vec<TupleBudget>,
@@ -182,13 +183,14 @@ impl MigrationValidator {
         config: MigrationConfig,
     ) -> Result<Self, ReachError> {
         let config = config.validate()?;
-        exact_path_id(suite, active_epoch, offerer, joiner)?;
+        let active_exact_id = exact_path_id(suite, active_epoch, offerer, joiner)?;
         Ok(Self {
             config,
             local_role,
             active_offerer: offerer,
             active_joiner: joiner,
             active_epoch,
+            active_exact_id,
             validation_attempts: 0,
             outstanding: None,
             budgets: Vec::new(),
@@ -213,6 +215,11 @@ impl MigrationValidator {
     /// Current committed path epoch.
     pub fn active_epoch(&self) -> u64 {
         self.active_epoch
+    }
+
+    /// Domain-separated exact-path identifier for the currently active path.
+    pub fn active_exact_id(&self) -> &[u8; 16] {
+        &self.active_exact_id
     }
 
     /// Whether a migration validation transaction is outstanding.
@@ -303,6 +310,9 @@ impl MigrationValidator {
         let mut out = Vec::new();
         self.expire(now_ms, &mut out);
         self.credit_remote(remote, PATH_PROBE_LEN, now_ms);
+        if probe.pair_id == self.active_exact_id {
+            return out;
+        }
         match probe.kind {
             PathProbeKind::Response => {
                 let Some(done) = self.outstanding.clone() else {
@@ -326,6 +336,7 @@ impl MigrationValidator {
                 self.active_offerer = done.offerer;
                 self.active_joiner = done.joiner;
                 self.active_epoch = done.epoch;
+                self.active_exact_id = done.exact_id;
                 self.outstanding = None;
                 out.push(MigrationAction::MigrationSucceeded {
                     epoch: done.epoch,
