@@ -97,25 +97,27 @@ pub fn candidate_pair_id(
 /// Compute a domain-separated identifier for one exact post-selection path.
 ///
 /// This is intentionally different from [`candidate_pair_id`]: migration or
-/// freshness tuples need not correspond to any advertised candidate. Endpoint
-/// order is exchange-role oriented (`offerer`, `joiner`) so both peers compute
-/// the same identifier from opposite local/remote perspectives. `epoch` binds
-/// the identifier to the validation/session epoch supplied by the caller.
+/// freshness tuples need not correspond to any advertised candidate. The tuple
+/// is challenger-local (`local`, `remote`), not exchange-role oriented. Peers
+/// cannot generally share one exact-path identifier after NAT rebinding because
+/// each may observe a different public mapping; exact-path responses therefore
+/// echo the identifier opaquely. `epoch` binds the identifier to the caller's
+/// validation/session epoch.
 pub fn exact_path_id(
     suite: &dyn CryptoSuite,
     epoch: u64,
-    offerer: std::net::SocketAddr,
-    joiner: std::net::SocketAddr,
+    local: std::net::SocketAddr,
+    remote: std::net::SocketAddr,
 ) -> Result<[u8; PAIR_ID_LEN], ReachError> {
-    validate_candidate_address(offerer)?;
-    validate_candidate_address(joiner)?;
-    if offerer.is_ipv4() != joiner.is_ipv4() {
+    validate_candidate_address(local)?;
+    validate_candidate_address(remote)?;
+    if local.is_ipv4() != remote.is_ipv4() {
         return Err(ReachError::WireFormat("exact-path families differ"));
     }
     let mut a = Vec::with_capacity(20);
     let mut b = Vec::with_capacity(20);
-    write_sockaddr(offerer, &mut a);
-    write_sockaddr(joiner, &mut b);
+    write_sockaddr(local, &mut a);
+    write_sockaddr(remote, &mut b);
     let digest = suite.hash(
         b"vallum:reach:exactpath:v1",
         &frame(&[&epoch.to_be_bytes(), &a, &b]),

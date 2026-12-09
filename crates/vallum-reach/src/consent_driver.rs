@@ -4,9 +4,10 @@
 //!
 //! The driver connects [`ConsentFreshness`] to authenticated `VRP2` datagrams.
 //! It owns no socket, clock, or randomness source and is scoped strictly to
-//! post-selection freshness on one exact path. Migration validation is a
-//! separate state machine even though it shares the exact-path identifier
-//! domain.
+//! post-selection freshness on one exact path. It validates responses to local
+//! challenges; inbound exact-path challenges are left to the composed driver's
+//! rate-limited echo responder so freshness cannot become an unbounded response
+//! oracle.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -68,6 +69,11 @@ impl<'a> ConsentProbeDriver<'a> {
     /// Borrow the underlying freshness state machine.
     pub fn freshness(&self) -> &ConsentFreshness {
         &self.freshness
+    }
+
+    /// Mutably borrow the underlying freshness state machine.
+    pub fn freshness_mut(&mut self) -> &mut ConsentFreshness {
+        &mut self.freshness
     }
 
     /// Current consent status at `now_ms`.
@@ -237,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn inbound_exact_path_challenge_gets_encoded_response() {
+    fn inbound_exact_path_challenge_is_not_an_unbounded_response_oracle() {
         let suite = Suite::PostLatticeDual;
         let key = [42u8; 32];
         let mut driver = make_driver(&suite, &key, ReachRole::Offerer);
@@ -252,28 +258,14 @@ mod tests {
         )
         .expect("encode challenge");
         let (local, remote) = endpoints(ReachRole::Offerer);
-        let actions = driver
+        assert!(driver
             .on_datagram(local, remote, &challenge, 1_000)
-            .expect("inbound challenge");
-        assert_eq!(actions.len(), 1);
-        let ConsentDriverAction::SendProbe {
-            kind,
-            transaction,
-            bytes,
-            ..
-        } = &actions[0]
-        else {
-            panic!("freshness action must be a probe send")
-        };
-        assert_eq!(*kind, PathProbeKind::Response);
-        assert_eq!(*transaction, tx);
-        let decoded = decode_path_probe(&suite, &key, ReachRole::Offerer, bytes)
-            .expect("response must authenticate");
-        assert_eq!(decoded.transaction, tx);
+            .expect("inbound challenge ignored")
+            .is_empty());
     }
 
     #[test]
-    fn two_drivers_exchange_freshness_and_renew_consent() {
+    fn direction_specific_exact_ids_are_not_answered_as_local_freshness() {
         let suite = Suite::PostLatticeDual;
         let key = [42u8; 32];
         let mut offerer = make_driver(&suite, &key, ReachRole::Offerer);
@@ -290,24 +282,14 @@ mod tests {
         else {
             panic!("freshness action must be a probe send")
         };
-        let joiner_out = joiner
+        // The peer's consent driver cannot recompute the challenger's exact-path
+        // identifier after NAT rebinding, and does not pretend otherwise. A
+        // composed post-selection driver answers such challenges through the
+        // rate-limited exact-path echo responder instead.
+        assert!(joiner
             .on_datagram(*remote, *local, bytes, 5_001)
-            .expect("joiner challenge input");
-        let ConsentDriverAction::SendProbe {
-            local: response_local,
-            remote: response_remote,
-            bytes: response_bytes,
-            ..
-        } = &joiner_out[0]
-        else {
-            panic!("joiner must answer freshness challenge")
-        };
-        let offerer_out = offerer
-            .on_datagram(*response_remote, *response_local, response_bytes, 5_002)
-            .expect("offerer response input");
-        assert!(offerer_out.is_empty());
-        assert_eq!(offerer.freshness().consent_expires_at_ms(), 35_002);
-        assert_eq!(offerer.status(5_002), ConsentStatus::Active);
+            .expect("joiner challenge input")
+            .is_empty());
     }
 
     #[test]

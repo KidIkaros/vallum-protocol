@@ -183,7 +183,11 @@ impl MigrationValidator {
         config: MigrationConfig,
     ) -> Result<Self, ReachError> {
         let config = config.validate()?;
-        let active_exact_id = exact_path_id(suite, active_epoch, offerer, joiner)?;
+        let (local, remote) = match local_role {
+            ReachRole::Offerer => (offerer, joiner),
+            ReachRole::Joiner => (joiner, offerer),
+        };
+        let active_exact_id = exact_path_id(suite, active_epoch, local, remote)?;
         Ok(Self {
             config,
             local_role,
@@ -265,7 +269,7 @@ impl MigrationValidator {
             .active_epoch
             .checked_add(1)
             .ok_or(ReachError::WireFormat("migration path epoch overflow"))?;
-        let exact_id = exact_path_id(suite, epoch, offerer, joiner)?;
+        let exact_id = exact_path_id(suite, epoch, local, remote)?;
         if !self.budget_allows(remote) {
             return Ok(vec![MigrationAction::ProbeSuppressed { remote }]);
         }
@@ -347,13 +351,18 @@ impl MigrationValidator {
             }
             PathProbeKind::Challenge => {
                 if self.admit_challenge(remote, now_ms) {
-                    out.push(MigrationAction::SendProbe {
-                        kind: PathProbeKind::Response,
-                        transaction: probe.transaction,
-                        identifier: probe.pair_id,
-                        local,
-                        remote,
-                    });
+                    if self.budget_allows(remote) {
+                        self.charge_remote(remote);
+                        out.push(MigrationAction::SendProbe {
+                            kind: PathProbeKind::Response,
+                            transaction: probe.transaction,
+                            identifier: probe.pair_id,
+                            local,
+                            remote,
+                        });
+                    } else {
+                        out.push(MigrationAction::ProbeSuppressed { remote });
+                    }
                 }
             }
             PathProbeKind::Nomination => {}

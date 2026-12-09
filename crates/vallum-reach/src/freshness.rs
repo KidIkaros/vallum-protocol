@@ -95,9 +95,11 @@ pub enum ConsentAction {
 
 /// Sans-IO consent freshness state for one selected exact path.
 ///
-/// Endpoint order is stored in exchange roles so both peers compute the same
-/// exact-path identifier. The local role determines only which endpoint is used
-/// in emitted send actions and expected inbound outer tuples.
+/// Endpoint order is stored in exchange roles so endpoint orientation remains
+/// unambiguous, while exact-path identifiers are computed in the challenger's
+/// local/remote perspective and are direction-specific. Inbound challenges are
+/// not answered here; the rate-limited migration echo responder handles them so
+/// freshness cannot become an unbounded response oracle.
 #[derive(Debug, Clone)]
 pub struct ConsentFreshness {
     config: ConsentConfig,
@@ -146,9 +148,9 @@ impl ConsentFreshness {
 
     /// Construct consent state from a selected path in local/remote perspective.
     ///
-    /// This helper performs the required exchange-role endpoint ordering,
-    /// preventing the two peers from accidentally deriving different exact-path
-    /// identifiers from their opposite local/remote views.
+    /// This helper performs the required exchange-role endpoint ordering for
+    /// endpoint tracking. Exact-path identifiers remain direction-specific:
+    /// peers are not required or generally able to derive the same identifier.
     pub fn for_selected(
         suite: &dyn CryptoSuite,
         epoch: u64,
@@ -196,7 +198,11 @@ impl ConsentFreshness {
         config: ConsentConfig,
     ) -> Result<Self, ReachError> {
         let config = config.validate()?;
-        let exact_id = exact_path_id(suite, epoch, offerer, joiner)?;
+        let (local, remote) = match local_role {
+            ReachRole::Offerer => (offerer, joiner),
+            ReachRole::Joiner => (joiner, offerer),
+        };
+        let exact_id = exact_path_id(suite, epoch, local, remote)?;
         Ok(Self {
             config,
             local_role,
@@ -261,7 +267,9 @@ impl ConsentFreshness {
     ///
     /// Ordinary payload traffic must not be passed here and does not renew
     /// consent. Only a valid response echoing one of this context's outstanding
-    /// unpredictable transactions renews consent.
+    /// unpredictable transactions renews consent. Challenges are deliberately
+    /// ignored: exact-path echo responses belong to the rate-limited migration
+    /// responder, not to this unbounded freshness machine.
     pub fn on_probe(
         &mut self,
         probe: &PathProbe,
@@ -284,12 +292,7 @@ impl ConsentFreshness {
             return vec![];
         }
         match probe.kind {
-            PathProbeKind::Challenge => vec![ConsentAction::SendProbe {
-                kind: PathProbeKind::Response,
-                transaction: probe.transaction,
-                local,
-                remote,
-            }],
+            PathProbeKind::Challenge => vec![],
             PathProbeKind::Response => {
                 let Some(pos) = self
                     .outstanding
@@ -453,10 +456,10 @@ mod tests {
     }
 
     #[test]
-    fn exact_path_identity_is_role_oriented_for_both_peers() {
+    fn exact_path_identity_is_direction_specific_for_each_peer() {
         let offerer = fixture(ReachRole::Offerer);
         let joiner = fixture(ReachRole::Joiner);
-        assert_eq!(offerer.exact_id(), joiner.exact_id());
+        assert_ne!(offerer.exact_id(), joiner.exact_id());
         assert_eq!(offerer.endpoints(), local_remote(ReachRole::Offerer));
         assert_eq!(joiner.endpoints(), local_remote(ReachRole::Joiner));
     }
@@ -513,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn inbound_challenge_gets_response_but_does_not_renew_consent() {
+    fn inbound_challenge_is_ignored_and_does_not_renew_consent() {
         let mut c = fixture(ReachRole::Joiner);
         let challenge = PathProbe {
             kind: PathProbeKind::Challenge,
@@ -522,13 +525,7 @@ mod tests {
         };
         let (local, remote) = c.endpoints();
         let out = c.on_probe(&challenge, local, remote, 1_000);
-        assert!(matches!(
-            out[0],
-            ConsentAction::SendProbe {
-                kind: PathProbeKind::Response,
-                ..
-            }
-        ));
+        assert!(out.is_empty());
         assert_eq!(c.consent_expires_at_ms(), 30_000);
     }
 

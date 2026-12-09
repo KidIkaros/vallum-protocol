@@ -34,7 +34,7 @@ use vallum_crypto::{
     SignSecretKey, WireSizes, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS,
 };
 use vallum_crypto_sdk::Suite;
-use vallum_reach::{MigrationDriverAction, MigrationProbeDriver, MigrationValidator, ReachRole};
+use vallum_reach::{ReachRole, SelectedPathAction, SelectedPathDriver};
 use vallum_tunnel::{Action, Clock, Device, Event, PeerConfig, PeerId, Prefix, Randomness};
 
 // ── test doubles ─────────────────────────────────────────────────────
@@ -740,15 +740,20 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
     // inject the validated endpoint back into the tunnel.
     let suite = suite();
     let key = [7u8; 32];
-    let validator =
-        MigrationValidator::new(&*suite, ReachRole::Offerer, endpoint(B_EP), endpoint(A_EP))
-            .expect("migration validator");
-    let mut driver = MigrationProbeDriver::new(&*suite, &key, validator);
+    let mut driver = SelectedPathDriver::new(
+        &*suite,
+        &key,
+        ReachRole::Offerer,
+        endpoint(B_EP),
+        endpoint(A_EP),
+        net.clock_ms,
+    )
+    .expect("selected path driver");
     let mut rng = TestRng(9);
     let actions = driver
         .observe_authenticated_remote(migrated, datagram_len, &mut rng, net.clock_ms)
         .expect("migration trigger");
-    let MigrationDriverAction::SendProbe {
+    let SelectedPathAction::SendProbe {
         bytes: challenge, ..
     } = &actions[0]
     else {
@@ -758,14 +763,19 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
     // The migrating peer runs its own driver. Because exact-path migration
     // challenges are echo-answered, it need not know the public rebound tuple
     // that the challenger embedded in the identifier.
-    let peer_validator =
-        MigrationValidator::new(&*suite, ReachRole::Joiner, endpoint(B_EP), endpoint(A_EP))
-            .expect("peer migration validator");
-    let mut peer_driver = MigrationProbeDriver::new(&*suite, &key, peer_validator);
+    let mut peer_driver = SelectedPathDriver::new(
+        &*suite,
+        &key,
+        ReachRole::Joiner,
+        endpoint(A_EP),
+        endpoint(B_EP),
+        net.clock_ms,
+    )
+    .expect("peer selected path driver");
     let peer_actions = peer_driver
         .on_datagram(endpoint(A_EP), endpoint(B_EP), challenge, net.clock_ms + 1)
         .expect("peer challenge input");
-    let MigrationDriverAction::SendProbe {
+    let SelectedPathAction::SendProbe {
         bytes: response, ..
     } = &peer_actions[0]
     else {
@@ -776,7 +786,7 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
         .expect("migration response input");
     assert!(matches!(
         outcomes[0],
-        MigrationDriverAction::MigrationSucceeded {
+        SelectedPathAction::MigrationSucceeded {
             remote,
             ..
         } if remote == migrated

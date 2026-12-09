@@ -30,8 +30,9 @@ required.
 3. host calls observe_authenticated_remote(source, bytes_received, rng, now)
 4. emitted SendProbe actions are transmitted from their exact local tuple
    over the same UDP socket/port namespace as tunnel traffic
-5. inbound VRP2 datagrams are decoded first by the consent driver and then by
-   the migration driver (the migration driver ignores active freshness IDs)
+5. inbound VRP2 datagrams are decoded by the composed post-selection driver;
+   exact-path challenges the local freshness machine cannot recognize are still
+   answered through the migration driver's rate-limited echo responder
 6. MigrationSucceeded { epoch, local, remote, .. } causes the host to:
    - rotate/rebuild ConsentProbeDriver for the new exact path and epoch
    - inject Event::EndpointValidated { peer, source: remote } into tunnel

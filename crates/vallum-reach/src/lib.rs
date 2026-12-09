@@ -5,7 +5,7 @@
 //! Pure sans-IO zero-trust peer discovery, 3-word pairing, capability
 //! compilation, self-certifying DNS fingerprint verification, and blind
 //! rendezvous mailbox codecs plus typed direct-path candidate ordering and a
-//! sans-IO ICE-lite candidate checklist, wire-facing probe driver, exact-path consent freshness, and migration validation.
+//! sans-IO ICE-lite candidate checklist, wire-facing probe driver, composed exact-path consent freshness and migration validation.
 //!
 //! This crate depends solely on [`vallum_crypto`] and contains no OS network
 //! I/O and `#![forbid(unsafe_code)]`.
@@ -30,6 +30,7 @@ pub mod migration_driver;
 pub mod path;
 pub mod phrase;
 pub mod probe;
+pub mod selected;
 
 pub use capability::{compile_allowed_ips, ReachCapability, MAX_SERVICE_PORTS};
 pub use checklist::{
@@ -67,6 +68,9 @@ pub use probe::{
     candidate_pair_id, decode_path_probe, encode_path_probe, encode_path_probe_with_id,
     exact_path_id, verify_path_probe, PathProbe, PathProbeKind, PATH_PROBE_LEN,
     PATH_PROBE_TRANSACTION_LEN,
+};
+pub use selected::{
+    SelectedPathAction, SelectedPathConfig, SelectedPathDriver, SelectedProbePurpose,
 };
 
 /// Structured error surfaced by sans-IO Reach operations.
