@@ -770,12 +770,15 @@ impl<'a> Session<'a> {
                         .map(|ms| format!("{ms} ms"))
                         .unwrap_or_else(|| "none".into());
                     self.say(format!(
-                        "telemetry: {} tx / {} rx bytes, delivery window {} sent / {} opened, \
+                        "telemetry: {} tx / {} rx bytes, current window {} sent / {} opened, \
+                         previous window {} sent / {} opened, \
                          consent probes {} sent / {} answered / {} retired, smoothed probe RTT {rtt}",
                         stats.tx_bytes,
                         stats.rx_bytes,
-                        stats.window_sent,
-                        stats.window_received,
+                        stats.window_current_sent,
+                        stats.window_current_received,
+                        stats.window_last_sent,
+                        stats.window_last_received,
                         probe.challenges_sent,
                         probe.responses_received,
                         probe.retired_unanswered,

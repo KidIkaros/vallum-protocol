@@ -210,16 +210,6 @@ impl DeliveryWindow {
         self.received = 0;
         self.started_ms = now;
     }
-
-    /// Datagrams sent and received in the most recent window that has data.
-    #[must_use]
-    pub(super) fn settled(&self) -> (u64, u64) {
-        if self.sent > 0 || self.received > 0 {
-            (self.sent, self.received)
-        } else {
-            (self.last_sent, self.last_received)
-        }
-    }
 }
 
 impl Peer {
@@ -334,40 +324,25 @@ pub(super) fn keepalive_millis(interval: Duration) -> u64 {
 mod delivery_window_tests {
     use super::DeliveryWindow;
 
-    fn window(sent: u64, received: u64) -> DeliveryWindow {
-        DeliveryWindow {
-            sent,
-            received,
+    #[test]
+    fn closing_a_window_moves_counts_to_last_and_clears_current() {
+        let mut open = DeliveryWindow {
+            sent: 100,
+            received: 12,
             ..DeliveryWindow::default()
-        }
-    }
-
-    #[test]
-    fn a_window_keeps_its_counts_until_it_closes() {
-        assert_eq!(window(100, 12).settled(), (100, 12));
-    }
-
-    #[test]
-    fn closing_a_window_keeps_the_last_one_readable() {
-        let mut open = window(100, 12);
+        };
         open.roll(60_000, 60_000);
 
-        // The fresh window has nothing in it yet; the ratio must still describe
-        // the window that just closed rather than collapsing to zero.
-        assert_eq!(open.settled(), (100, 12));
+        assert_eq!((open.last_sent, open.last_received), (100, 12));
         assert_eq!((open.sent, open.received), (0, 0));
-
-        open.sent = 5;
-        assert_eq!(
-            open.settled(),
-            (5, 0),
-            "a live window wins once it has data"
-        );
     }
 
     #[test]
     fn a_window_does_not_close_early() {
-        let mut open = window(7, 0);
+        let mut open = DeliveryWindow {
+            sent: 7,
+            ..DeliveryWindow::default()
+        };
         open.roll(59_999, 60_000);
         assert_eq!(open.sent, 7);
     }

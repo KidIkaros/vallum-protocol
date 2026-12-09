@@ -144,8 +144,7 @@ Proceed in phases rather than as one telemetry blob:
 ## Open questions for implementation review
 
 - Should delivery-window rollover remain fixed at 60 seconds, or become configuration with a deterministic default?
-- Is a helper such as `delivery_ratio()` useful, or is exposing raw counts safer because the ratio is easy to over-trust?
 
 ## Implemented decision
 
-The implementation follows the recommended decision: **telemetry remains split by observation ownership; tunnel delivery-window measurements are path-scoped and follow RFC 9000 migration reset rules; consent-probe RTT is exposed separately from control-plane status; no telemetry wire traffic was added and no true data-plane RTT/loss is claimed.** `EndpointValidated` now carries the exact validated local socket as well as the remote endpoint so migration reset can distinguish exact-path changes.
+The implementation follows the recommended decision: **telemetry remains split by observation ownership; tunnel delivery-window measurements are path-scoped and follow RFC 9000 migration reset rules; current and last-completed windows are exposed as raw counts rather than an over-trusted ratio; consent-probe RTT is exposed separately from control-plane status; no telemetry wire traffic was added and no true data-plane RTT/loss is claimed.** `EndpointValidated` now carries the exact validated local socket as well as the remote endpoint so migration reset can distinguish exact-path changes.

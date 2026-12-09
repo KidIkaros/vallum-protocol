@@ -334,14 +334,16 @@ pub struct PeerStats {
     pub tx_bytes: u64,
     /// Wire bytes received for this peer.
     pub rx_bytes: u64,
-    /// Datagrams sent in the most recent path-scoped delivery window.
-    ///
-    /// This is advisory evidence, not a loss measurement or a route-control
-    /// verdict. The window resets after a non-port-only validated migration.
-    pub window_sent: u64,
-    /// Datagrams received and opened in the most recent path-scoped delivery
-    /// window, with the same diagnostic-only meaning as [`Self::window_sent`].
-    pub window_received: u64,
+    /// Datagrams sent in the currently open path-scoped delivery window.
+    /// Advisory evidence only, never a loss measurement or route-control verdict.
+    pub window_current_sent: u64,
+    /// Datagrams received and opened in the currently open path-scoped window.
+    pub window_current_received: u64,
+    /// Datagrams sent in the most recently completed path-scoped window.
+    pub window_last_sent: u64,
+    /// Datagrams received and opened in the most recently completed window.
+    /// The window resets after a non-port-only validated migration.
+    pub window_last_received: u64,
     /// When a datagram from this peer last opened, on the device's monotonic
     /// clock (milliseconds). `None` means nothing has ever arrived.
     pub last_received_ms: Option<u64>,
@@ -888,8 +890,10 @@ impl Device {
                 queued: peer.pending.len(),
                 tx_bytes: peer.tx_bytes,
                 rx_bytes: peer.rx_bytes,
-                window_sent: peer.window.settled().0,
-                window_received: peer.window.settled().1,
+                window_current_sent: peer.window.sent,
+                window_current_received: peer.window.received,
+                window_last_sent: peer.window.last_sent,
+                window_last_received: peer.window.last_received,
                 last_received_ms: peer.last_received_ms,
                 last_sent_ms: peer.last_sent_ms,
                 dropped_no_session: peer.dropped_no_session,

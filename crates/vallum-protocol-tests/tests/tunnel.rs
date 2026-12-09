@@ -733,7 +733,7 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         .device
         .stats(a_peer)
         .expect("peer stats")
-        .window_received;
+        .window_current_received;
     assert!(
         before > 0,
         "established traffic must populate the delivery window"
@@ -757,7 +757,7 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
             .device
             .stats(a_peer)
             .expect("peer stats")
-            .window_received,
+            .window_current_received,
         before
     );
 
@@ -775,7 +775,15 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         &mut entry.rng,
     );
     let stats = net.hosts[1].device.stats(a_peer).expect("peer stats");
-    assert_eq!((stats.window_sent, stats.window_received), (0, 0));
+    assert_eq!(
+        (
+            stats.window_current_sent,
+            stats.window_current_received,
+            stats.window_last_sent,
+            stats.window_last_received
+        ),
+        (0, 0, 0, 0)
+    );
     assert!(stats.tx_bytes > 0 || stats.rx_bytes > 0);
 }
 
