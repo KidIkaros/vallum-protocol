@@ -121,16 +121,6 @@ impl Mux {
         }
     }
 
-    /// The local addresses currently bound.
-    pub fn locals(&self) -> Vec<SocketAddr> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect()
-    }
-
     /// Send `bytes` from exact socket `local` to `remote`.
     ///
     /// Returns `false` when no such socket exists — after a rebind the driver

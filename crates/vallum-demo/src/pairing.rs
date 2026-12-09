@@ -8,6 +8,8 @@ use std::io::BufRead;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use vallum_protocol::reach::{
     decode_mailbox_response, encode_mailbox_request, JoinerPayload, MailboxRequest,
     MailboxResponse, OffererPayload, ReachJoiner, ReachOfferer, SlotCredentials,
@@ -160,7 +162,7 @@ fn put(
         }
         Transport::CopyPaste => {
             println!("--- copy this stage-{stage} message to the peer ---");
-            println!("{}", base64_encode(payload));
+            println!("{}", BASE64.encode(payload));
             println!("--- end of message ---");
             Ok(())
         }
@@ -205,7 +207,9 @@ fn poll_get(
                 .lock()
                 .read_line(&mut line)
                 .map_err(|err| DemoError::new(format!("cannot read paste: {err}")))?;
-            base64_decode(line.trim())
+            BASE64
+                .decode(line.trim())
+                .map_err(|_| DemoError::new("pasted message is not valid base64"))
         }
     }
 }
@@ -248,69 +252,4 @@ impl MailboxClient {
         decode_mailbox_response(&buf[..len])
             .map_err(|err| DemoError::new(format!("mailbox response malformed: {err}")))
     }
-}
-
-// ── minimal base64, standard alphabet with padding ──────────────────
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-fn base64_decode(text: &str) -> Result<Vec<u8>, DemoError> {
-    fn value(byte: u8) -> Option<u32> {
-        match byte {
-            b'A'..=b'Z' => Some(u32::from(byte - b'A')),
-            b'a'..=b'z' => Some(u32::from(byte - b'a') + 26),
-            b'0'..=b'9' => Some(u32::from(byte - b'0') + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let clean: Vec<u8> = text.bytes().filter(|b| !b" \t\r\n".contains(b)).collect();
-    if !clean.len().is_multiple_of(4) {
-        return Err(DemoError::new("pasted message is not valid base64"));
-    }
-    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
-    for chunk in clean.chunks(4) {
-        let pad = chunk.iter().filter(|b| **b == b'=').count();
-        let mut n: u32 = 0;
-        for (position, byte) in chunk.iter().enumerate() {
-            let v = if *byte == b'=' {
-                0
-            } else {
-                value(*byte).ok_or_else(|| DemoError::new("pasted message is not valid base64"))?
-            };
-            n |= v << (18 - 6 * position);
-        }
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
-        }
-    }
-    Ok(out)
 }

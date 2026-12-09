@@ -17,4 +17,5 @@ name = "vallum-demo"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.21.7"
 vallum-protocol = { workspace = true, features = ["reach"] }

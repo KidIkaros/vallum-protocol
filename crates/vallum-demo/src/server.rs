@@ -37,8 +37,18 @@ struct RateBucket {
 pub fn serve(bind: SocketAddr) -> Result<(), DemoError> {
     let socket = UdpSocket::bind(bind)
         .map_err(|err| DemoError::new(format!("cannot bind rendezvous {bind}: {err}")))?;
-    println!("rendezvous mailbox listening on {bind}");
-    println!("peers use: --rendezvous {}", bind);
+    let local = socket
+        .local_addr()
+        .map_err(|err| DemoError::new(format!("cannot read rendezvous address: {err}")))?;
+    println!("rendezvous mailbox listening on {local}");
+    if local.ip().is_unspecified() {
+        println!(
+            "peers use: --rendezvous <this-host-address>:{}",
+            local.port()
+        );
+    } else {
+        println!("peers use: --rendezvous {local}");
+    }
     serve_socket(socket)
 }
 
