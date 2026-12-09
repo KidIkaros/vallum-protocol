@@ -1,0 +1,47 @@
+[package]
+name = "vallum-protocol-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.vallum-protocol]
+path = "../crates/vallum-protocol"
+features = ["reach"]
+
+[[bin]]
+name = "mailbox_request_decode"
+path = "fuzz_targets/mailbox_request_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mailbox_response_decode"
+path = "fuzz_targets/mailbox_response_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "path_probe_decode"
+path = "fuzz_targets/path_probe_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "phrase_parse"
+path = "fuzz_targets/phrase_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "candidate_pairs"
+path = "fuzz_targets/candidate_pairs.rs"
+test = false
+doc = false
