@@ -97,27 +97,28 @@ pub fn candidate_pair_id(
 /// Compute a domain-separated identifier for one exact post-selection path.
 ///
 /// This is intentionally different from [`candidate_pair_id`]: migration or
-/// freshness tuples need not correspond to any advertised candidate. `epoch`
-/// binds the identifier to the validation/session epoch supplied by the caller.
+/// freshness tuples need not correspond to any advertised candidate. Endpoint
+/// order is exchange-role oriented (`offerer`, `joiner`) so both peers compute
+/// the same identifier from opposite local/remote perspectives. `epoch` binds
+/// the identifier to the validation/session epoch supplied by the caller.
 pub fn exact_path_id(
     suite: &dyn CryptoSuite,
     epoch: u64,
-    local: std::net::SocketAddr,
-    remote: std::net::SocketAddr,
-    controlling_role: ReachRole,
+    offerer: std::net::SocketAddr,
+    joiner: std::net::SocketAddr,
 ) -> Result<[u8; PAIR_ID_LEN], ReachError> {
-    validate_candidate_address(local)?;
-    validate_candidate_address(remote)?;
-    if local.is_ipv4() != remote.is_ipv4() {
+    validate_candidate_address(offerer)?;
+    validate_candidate_address(joiner)?;
+    if offerer.is_ipv4() != joiner.is_ipv4() {
         return Err(ReachError::WireFormat("exact-path families differ"));
     }
     let mut a = Vec::with_capacity(20);
     let mut b = Vec::with_capacity(20);
-    write_sockaddr(local, &mut a);
-    write_sockaddr(remote, &mut b);
+    write_sockaddr(offerer, &mut a);
+    write_sockaddr(joiner, &mut b);
     let digest = suite.hash(
         b"vallum:reach:exactpath:v1",
-        &frame(&[&epoch.to_be_bytes(), &a, &b, &[controlling_role.tag()]]),
+        &frame(&[&epoch.to_be_bytes(), &a, &b]),
     );
     let mut out = [0u8; PAIR_ID_LEN];
     out.copy_from_slice(&digest[..PAIR_ID_LEN]);
@@ -287,7 +288,7 @@ mod tests {
         let key = [9u8; 32];
         let local = "192.0.2.1:4000".parse().expect("local");
         let remote = "192.0.2.2:4000".parse().expect("remote");
-        let id = exact_path_id(&suite, 0, local, remote, ReachRole::Offerer).expect("id");
+        let id = exact_path_id(&suite, 0, local, remote).expect("id");
         let tx = [7u8; PATH_PROBE_TRANSACTION_LEN];
         let bytes = encode_path_probe_with_id(
             &suite,

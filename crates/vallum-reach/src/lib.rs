@@ -5,7 +5,7 @@
 //! Pure sans-IO zero-trust peer discovery, 3-word pairing, capability
 //! compilation, self-certifying DNS fingerprint verification, and blind
 //! rendezvous mailbox codecs plus typed direct-path candidate ordering and a
-//! sans-IO ICE-lite candidate checklist and wire-facing probe driver.
+//! sans-IO ICE-lite candidate checklist, wire-facing probe driver, and exact-path consent freshness.
 //!
 //! This crate depends solely on [`vallum_crypto`] and contains no OS network
 //! I/O and `#![forbid(unsafe_code)]`.
@@ -22,6 +22,7 @@ pub mod checklist;
 pub mod dns;
 pub mod driver;
 pub mod exchange;
+pub mod freshness;
 pub mod mailbox;
 pub mod path;
 pub mod phrase;
@@ -38,6 +39,10 @@ pub use driver::{PathDriverAction, PathProbeDriver};
 pub use exchange::{
     ConfirmationSpark, JoinerPayload, OffererPayload, ReachJoiner, ReachOfferer, ReachOutcome,
     UnconfirmedReachOutcome, MAX_PUBLIC_LINE, MAX_REACH_MSG,
+};
+pub use freshness::{
+    ConsentAction, ConsentConfig, ConsentFreshness, ConsentStatus, CONSENT_EXPIRY_MS,
+    MAX_CONSENT_REFRESH_MS, MIN_CONSENT_REFRESH_MS,
 };
 pub use mailbox::{
     decode_mailbox_request, decode_mailbox_response, encode_mailbox_request,
