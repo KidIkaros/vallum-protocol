@@ -66,9 +66,19 @@ impl Device {
             return;
         };
 
-        // Authenticated, so the address is now good, and the responder has proven
-        // it holds the session — nothing left to retransmit.
-        self.peers[index].endpoint = Some(source);
+        // Authenticated payload traffic proves possession of the session key, but
+        // it is never proof that an outer tuple is willing or safe to receive
+        // ordinary traffic. Initial endpoint establishment belongs to the
+        // handshake; data-plane tuple changes are validation triggers only. The
+        // host commits them through EndpointValidated.
+        if self.peers[index].endpoint != Some(source) && !self.peers[index].config.pin_endpoint() {
+            out.push(Action::EndpointValidationRequired {
+                peer: PeerId::from_index(index),
+                source,
+                bytes_received: bytes.len(),
+            });
+        }
+        // The responder has proven it holds the session — nothing left to retransmit.
         self.peers[index].pending_conf = None;
         self.peers[index].rx_bytes = self.peers[index]
             .rx_bytes

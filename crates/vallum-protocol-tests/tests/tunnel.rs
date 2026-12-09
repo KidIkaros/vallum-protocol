@@ -190,6 +190,8 @@ struct Host {
     established: Vec<(PeerId, u64, Role)>,
     /// Every datagram handed to the caller to send, in order.
     sent: Vec<Vec<u8>>,
+    /// Endpoint-validation requests emitted by the device.
+    validation_required: Vec<(PeerId, SocketAddr, usize)>,
 }
 
 impl Host {
@@ -202,6 +204,7 @@ impl Host {
             delivered: Vec::new(),
             established: Vec::new(),
             sent: Vec::new(),
+            validation_required: Vec::new(),
         }
     }
 
@@ -252,6 +255,13 @@ impl Net {
                 Action::Established { peer, epoch, role } => {
                     self.hosts[host].established.push((peer, epoch, role));
                 }
+                Action::EndpointValidationRequired {
+                    peer,
+                    source,
+                    bytes_received,
+                } => self.hosts[host]
+                    .validation_required
+                    .push((peer, source, bytes_received)),
                 Action::Refused { .. } => {}
                 _ => {}
             }
@@ -319,6 +329,13 @@ impl Net {
                             Action::Established { peer, epoch, role } => {
                                 host.established.push((peer, epoch, role));
                             }
+                            Action::EndpointValidationRequired {
+                                peer,
+                                source,
+                                bytes_received,
+                            } => host
+                                .validation_required
+                                .push((peer, source, bytes_received)),
                             Action::Refused { .. } => {}
                             _ => {}
                         }
@@ -655,6 +672,48 @@ fn two_hosts_establish_and_carry_traffic_both_ways() {
     assert_eq!(stats.delivered, 1);
     assert_eq!(stats.rejected, 0);
     assert_eq!(stats.queued, 0);
+}
+
+#[test]
+fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"ping"));
+    net.settle();
+
+    // Produce a fresh data datagram, then rewrite only its outer source before
+    // delivery. The ciphertext authenticates, but ADR-0065 forbids passive
+    // endpoint commitment from that fact alone.
+    net.outbound(0, ipv4(A_IP, B_IP, b"roam"));
+    let (source, bytes) = net.hosts[1]
+        .inbox
+        .pop_front()
+        .expect("a data datagram in flight");
+    assert_eq!(source, endpoint(A_EP));
+    let migrated = endpoint("10.0.0.1:51821");
+    let datagram_len = bytes.len();
+    net.hosts[1].inbox.push_back((migrated, bytes));
+    net.pump(1);
+
+    let a_peer = net.hosts[1].peer_id();
+    assert_eq!(
+        net.hosts[1].validation_required,
+        vec![(a_peer, migrated, datagram_len)]
+    );
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
+
+    // The host's validation composition explicitly commits the tuple only after
+    // Reach migration validation succeeds.
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            source: migrated,
+        },
+        &mut entry.rng,
+    );
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(migrated));
 }
 
 #[test]

@@ -36,10 +36,11 @@
 //! 3. **A timestamp is checked on arrival and committed only after the initiator
 //!    proves the key.** Committing early would turn one forged `InitHello` into a
 //!    permanent lockout for that peer.
-//! 4. **An endpoint is learned only from authenticated traffic.** An `InitHello`
-//!    is answered at the address it came from, but the peer's endpoint is not
-//!    *updated* until `InitConf` or an opened data packet proves the peer's key.
-//!    Otherwise anyone could redirect a peer by sending a junk handshake.
+//! 4. **An endpoint is never committed merely because data authenticated.** An
+//!    `InitHello` is answered at the address it came from, and initial handshake
+//!    completion may establish the endpoint through the handshake round trip. A
+//!    later authenticated data packet on a different outer tuple only emits
+//!    endpoint-validation-required; the host commits it after path validation.
 //! 5. **An inbound packet's source address is checked against the peer's
 //!    `allowed_ips`.** Encrypting under a session key proves *who* sent a packet,
 //!    not *which address* it may claim.
@@ -201,6 +202,17 @@ pub enum Event {
         /// The packet, as read from the interface.
         packet: Vec<u8>,
     },
+    /// The host finished validating `source` as a migration candidate for `peer`.
+    ///
+    /// This event is the only data-plane roaming commit path. It must come from
+    /// the host's path-validation composition (normally Reach), never directly
+    /// from packet authentication alone.
+    EndpointValidated {
+        /// Which peer validated.
+        peer: PeerId,
+        /// The newly validated remote endpoint.
+        source: SocketAddr,
+    },
     /// Time has passed; evaluate timers and release anything held.
     ///
     /// Any event runs the timer pass; a bare tick is what a caller sends when
@@ -239,6 +251,19 @@ pub enum Action {
         epoch: u64,
         /// Which end we were in the handshake that produced it.
         role: Role,
+    },
+    /// Authenticated traffic arrived from a remote tuple that is not committed.
+    ///
+    /// The host must validate this exact tuple before injecting
+    /// [`Event::EndpointValidated`]. Until then outbound traffic continues to use
+    /// the peer's prior committed endpoint.
+    EndpointValidationRequired {
+        /// Which peer sent the authenticated traffic.
+        peer: PeerId,
+        /// Candidate remote endpoint.
+        source: SocketAddr,
+        /// UDP datagram length, for anti-amplification byte accounting.
+        bytes_received: usize,
     },
     /// A handshake was refused for a policy reason, not a cryptographic one.
     ///
@@ -945,6 +970,18 @@ impl Device {
             }
             Event::OutboundIp { packet } => {
                 self.on_outbound_ip(clock, packet, rng, &mut out);
+            }
+            Event::EndpointValidated { peer, source } => {
+                if let Some(index) = self
+                    .peers
+                    .get(peer.index())
+                    .filter(|peer| !peer.removed)
+                    .map(|_| peer.index())
+                {
+                    if self.endpoint_allowed(index, source) {
+                        self.peers[index].endpoint = Some(source);
+                    }
+                }
             }
             Event::Tick => {}
         }
