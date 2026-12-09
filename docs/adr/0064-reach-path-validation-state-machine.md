@@ -124,11 +124,30 @@ For migration validation, a correct response validates the tuple that was challe
 
 A port-only change may retain RTT/loss/path-quality state after successful validation because it is commonly NAT rebinding. An IP-address or interface change resets path-quality state. Statically configured or pinned peers may reject migration entirely under local policy.
 
-### 8. Anti-amplification is a hard ceiling
+### 8. Anti-amplification is context-specific and remains a hard ceiling
 
-Before a remote tuple is validated, traffic sent to that tuple must never exceed three times the bytes received from that tuple. Vallum's initial policy is stricter for ordinary data: only validation probes and required responses may be sent to unvalidated tuples; ordinary encrypted payload traffic waits for validation.
+QUIC's three-times-received rule cannot apply literally to the first exchanged-candidate probe: before that probe, zero bytes have been received from the candidate tuple, so the allowance would be zero and validation could never start. Vallum therefore separates initial candidate probing from post-selection migration instead of pretending one budget rule fits both.
 
-Probe triggers are rate-limited per peer, per tuple, and globally. Invalid unauthenticated datagrams must not create useful amplification or unbounded state. Memory for outstanding probes, unvalidated tuples, and observed migration candidates is bounded and expires.
+For **initial exchanged-candidate validation**, the authenticated Reach exchange justifies only a small validation-session seed budget, not unlimited probing:
+
+- locally initiated challenge probes toward an unvalidated tuple draw from both a per-remote-tuple seed byte budget and a whole-session seed byte budget;
+- the initial per-tuple budget is 552 bytes: eight fixed-size 69-byte probes, enough for two complete default four-transmission transactions on that tuple;
+- the initial whole-session budget is 16,384 bytes across all unvalidated tuples;
+- nomination probes are not charged against this seed because nomination is permitted only after the pair has validated;
+- once a tuple validates, the initial seed budget no longer constrains traffic to it;
+- ordinary encrypted payload traffic is never authorized by the seed budget.
+
+For **inbound initial probes**, even same-size responses can be reflected toward victim tuples if an authenticated peer spoofs or advertises victim addresses. Responses are therefore rate-limited as well as authenticated:
+
+- at most eight challenge/nomination requests are answered per candidate pair during one validation session;
+- at most 128 challenge/nomination requests are answered per validation session;
+- answered requests on one pair are separated by at least 20 ms;
+- retransmission tolerance is therefore bounded and never becomes an unlimited response oracle;
+- invalid or unauthenticated datagrams create no response state.
+
+For **post-selection migration and NAT rebinding**, the stricter QUIC-shaped rule applies: before the new remote tuple is validated, bytes sent to it must never exceed three times the bytes received from it. Only validation probes and required responses may be sent to unvalidated migration tuples; ordinary encrypted payload traffic waits for validation.
+
+Probe triggers are rate-limited per peer, per tuple, and globally. Memory for outstanding probes, unvalidated tuples, and observed migration candidates is bounded and expires.
 
 ### 9. Consent freshness is authenticated request/response state, not NAT keepalive
 
@@ -235,7 +254,7 @@ Implementation of this ADR is not complete until the protocol has deterministic 
 - canonical checklist/wire identifier integration, authenticated datagram encode/decode, and exact send tuples in the sans-IO probe driver;
 - nomination success, retransmission, double-nomination rejection, and nomination-before-payload enforcement;
 - migration validation success/failure, old-path retention, port-only rebinding state retention, IP-change state reset, and pinned-peer rejection;
-- anti-amplification byte accounting and probe-trigger rate limiting;
+- initial probe seed-byte accounting, inbound probe response rate limiting, and migration anti-amplification byte accounting;
 - consent refresh, random interval bounds, expiry, and non-renewal by ordinary payload traffic;
 - explicit direct-path failure when no exchanged pair validates;
 - fuzz coverage for updated candidate and `VRP2` wire decoding.
