@@ -34,6 +34,10 @@ use vallum_crypto::{
     SignSecretKey, WireSizes, KEM_ENCAPS_RANDOMNESS, PAKE_RANDOMNESS,
 };
 use vallum_crypto_sdk::Suite;
+use vallum_reach::{
+    encode_path_probe_with_id, MigrationDriverAction, MigrationProbeDriver, MigrationValidator,
+    PathProbeKind, ReachRole,
+};
 use vallum_tunnel::{Action, Clock, Device, Event, PeerConfig, PeerId, Prefix, Randomness};
 
 // ── test doubles ─────────────────────────────────────────────────────
@@ -703,6 +707,78 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
 
     // The host's validation composition explicitly commits the tuple only after
     // Reach migration validation succeeds.
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            source: migrated,
+        },
+        &mut entry.rng,
+    );
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(migrated));
+}
+
+#[test]
+fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"ping"));
+    net.settle();
+
+    net.outbound(0, ipv4(A_IP, B_IP, b"roam"));
+    let (_, bytes) = net.hosts[1]
+        .inbox
+        .pop_front()
+        .expect("a data datagram in flight");
+    let migrated = endpoint("10.0.0.1:51821");
+    let datagram_len = bytes.len();
+    net.hosts[1].inbox.push_back((migrated, bytes));
+    net.pump(1);
+    let a_peer = net.hosts[1].peer_id();
+    assert_eq!(net.hosts[1].validation_required.len(), 1);
+
+    // Reference host composition: feed the tunnel trigger into Reach migration
+    // validation, answer the exact-path challenge as the peer, and only then
+    // inject the validated endpoint back into the tunnel.
+    let suite = suite();
+    let key = [7u8; 32];
+    let validator =
+        MigrationValidator::new(&*suite, ReachRole::Offerer, endpoint(B_EP), endpoint(A_EP))
+            .expect("migration validator");
+    let mut driver = MigrationProbeDriver::new(&*suite, &key, validator);
+    let mut rng = TestRng(9);
+    let actions = driver
+        .observe_authenticated_remote(migrated, datagram_len, &mut rng, net.clock_ms)
+        .expect("migration trigger");
+    let MigrationDriverAction::SendProbe {
+        transaction,
+        identifier,
+        ..
+    } = actions[0]
+    else {
+        panic!("migration trigger must produce a challenge")
+    };
+    let response = encode_path_probe_with_id(
+        &*suite,
+        &key,
+        ReachRole::Joiner,
+        PathProbeKind::Response,
+        &transaction,
+        &identifier,
+    )
+    .expect("migration response");
+    let outcomes = driver
+        .on_datagram(endpoint(B_EP), migrated, &response, net.clock_ms + 1)
+        .expect("migration response input");
+    assert!(matches!(
+        outcomes[0],
+        MigrationDriverAction::MigrationSucceeded {
+            remote,
+            ..
+        } if remote == migrated
+    ));
+
     let clock = net.clock();
     let entry = &mut net.hosts[1];
     let _ = entry.device.handle(

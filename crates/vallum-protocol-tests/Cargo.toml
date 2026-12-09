@@ -18,6 +18,7 @@ workspace = true
 [dev-dependencies]
 vallum-core = { path = "../vallum-core", features = ["test-internals"] }
 vallum-tunnel.workspace = true
+vallum-reach.workspace = true
 vallum-carrier.workspace = true
 vallum-crypto.workspace = true
 vallum-crypto-sdk.workspace = true
