@@ -25,6 +25,7 @@ pub mod driver;
 pub mod exchange;
 pub mod freshness;
 pub mod mailbox;
+pub mod migration;
 pub mod path;
 pub mod phrase;
 pub mod probe;
@@ -51,6 +52,7 @@ pub use mailbox::{
     encode_mailbox_response, MailboxPutOutcome, MailboxRequest, MailboxResponse, MailboxStore,
     MAX_MAILBOX_PACKET, MAX_MAILBOX_PAYLOAD,
 };
+pub use migration::{MigrationAction, MigrationConfig, MigrationValidator};
 pub use path::{
     ordered_candidate_pairs, CandidatePair, CandidateProvenance, LocalReachCandidate,
     ReachCandidate, ReachRole, MAX_CANDIDATES, MAX_CANDIDATE_PAIRS,

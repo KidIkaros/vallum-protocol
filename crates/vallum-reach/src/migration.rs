@@ -1,0 +1,741 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sans-IO post-selection migration and NAT-rebinding validation.
+//!
+//! Authenticated payload traffic from a new remote tuple is only a validation
+//! trigger. It never commits an endpoint by itself. The validator retains the
+//! last validated path while an unpredictable exact-path challenge is
+//! outstanding, enforces the post-selection three-times-received byte ceiling,
+//! and commits the new tuple only after a correct authenticated response.
+//!
+//! This module owns protocol state only. It does not encode probes, own sockets,
+//! or know whether ordinary payload bytes were valid; the host must report only
+//! authenticated payload traffic as a trigger.
+
+use std::net::SocketAddr;
+
+use vallum_crypto::{CryptoSuite, Randomness};
+
+use crate::path::ReachRole;
+use crate::probe::{
+    exact_path_id, PathProbe, PathProbeKind, PATH_PROBE_LEN, PATH_PROBE_TRANSACTION_LEN,
+};
+use crate::ReachError;
+
+/// Local migration validation and response policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationConfig {
+    /// Total lifetime of one migration validation transaction.
+    pub timeout_ms: u64,
+    /// Delay before the first retransmission.
+    pub initial_rto_ms: u64,
+    /// Maximum retransmission delay after exponential backoff.
+    pub max_rto_ms: u64,
+    /// Maximum transmissions of one migration challenge, counting the initial send.
+    pub max_attempts: u8,
+    /// Maximum migration validations started in one path session.
+    pub max_validations: u8,
+    /// Maximum unvalidated remote tuples retained for byte accounting.
+    pub max_tracked_tuples: usize,
+    /// Maximum migration/freshness-domain challenges answered for one remote tuple.
+    pub max_answered_challenges_per_tuple: usize,
+    /// Maximum migration/freshness-domain challenges answered in one session.
+    pub max_answered_challenges_session: usize,
+    /// Minimum spacing between answered challenges from one remote tuple.
+    pub min_answered_challenge_interval_ms: u64,
+}
+
+impl Default for MigrationConfig {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 4_000,
+            initial_rto_ms: 500,
+            max_rto_ms: 1_500,
+            max_attempts: 4,
+            max_validations: 8,
+            max_tracked_tuples: 8,
+            max_answered_challenges_per_tuple: 8,
+            max_answered_challenges_session: 32,
+            min_answered_challenge_interval_ms: 20,
+        }
+    }
+}
+
+impl MigrationConfig {
+    fn validate(self) -> Result<Self, ReachError> {
+        if self.timeout_ms == 0
+            || self.initial_rto_ms == 0
+            || self.max_rto_ms < self.initial_rto_ms
+            || self.max_attempts == 0
+            || self.max_validations == 0
+            || self.max_tracked_tuples == 0
+            || self.max_answered_challenges_per_tuple == 0
+            || self.max_answered_challenges_session == 0
+        {
+            return Err(ReachError::WireFormat("invalid migration configuration"));
+        }
+        Ok(self)
+    }
+}
+
+/// Action emitted by migration validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MigrationAction {
+    /// Send a migration probe from `local` to `remote`.
+    SendProbe {
+        /// Probe kind.
+        kind: PathProbeKind,
+        /// Transaction identifier.
+        transaction: [u8; PATH_PROBE_TRANSACTION_LEN],
+        /// Domain-separated exact-path identifier carried by the probe.
+        identifier: [u8; 16],
+        /// Exact local socket.
+        local: SocketAddr,
+        /// Exact remote socket.
+        remote: SocketAddr,
+    },
+    /// A migration probe was withheld because sending it would violate the three-times-received budget.
+    ProbeSuppressed {
+        /// Unvalidated remote tuple.
+        remote: SocketAddr,
+    },
+    /// Migration validation succeeded and the active exact path changed.
+    MigrationSucceeded {
+        /// New path epoch.
+        epoch: u64,
+        /// Exact local socket.
+        local: SocketAddr,
+        /// Exact remote socket.
+        remote: SocketAddr,
+        /// Whether only the remote port changed relative to the prior path.
+        port_only: bool,
+    },
+    /// Migration validation failed; the prior validated path remains active.
+    MigrationFailed {
+        /// Remote tuple that failed validation.
+        remote: SocketAddr,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct TupleBudget {
+    remote: SocketAddr,
+    received_bytes: usize,
+    sent_bytes: usize,
+    last_seen_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+struct OutstandingMigration {
+    offerer: SocketAddr,
+    joiner: SocketAddr,
+    exact_id: [u8; 16],
+    transaction: [u8; PATH_PROBE_TRANSACTION_LEN],
+    epoch: u64,
+    deadline_ms: u64,
+    next_send_ms: u64,
+    rto_ms: u64,
+    attempts_sent: u8,
+}
+
+/// Sans-IO migration validator for one selected Reach path.
+#[derive(Debug, Clone)]
+pub struct MigrationValidator {
+    config: MigrationConfig,
+    local_role: ReachRole,
+    active_offerer: SocketAddr,
+    active_joiner: SocketAddr,
+    active_epoch: u64,
+    validation_attempts: u8,
+    outstanding: Option<OutstandingMigration>,
+    budgets: Vec<TupleBudget>,
+    answered_challenges_session: usize,
+    answered_by_tuple: Vec<(SocketAddr, usize, Option<u64>)>,
+}
+
+impl MigrationValidator {
+    /// Construct a validator for a newly selected exact path at epoch zero.
+    pub fn new(
+        suite: &dyn CryptoSuite,
+        local_role: ReachRole,
+        offerer: SocketAddr,
+        joiner: SocketAddr,
+    ) -> Result<Self, ReachError> {
+        Self::with_config(
+            suite,
+            local_role,
+            offerer,
+            joiner,
+            0,
+            MigrationConfig::default(),
+        )
+    }
+
+    /// Construct a validator with explicit epoch and policy.
+    pub fn with_config(
+        suite: &dyn CryptoSuite,
+        local_role: ReachRole,
+        offerer: SocketAddr,
+        joiner: SocketAddr,
+        active_epoch: u64,
+        config: MigrationConfig,
+    ) -> Result<Self, ReachError> {
+        let config = config.validate()?;
+        exact_path_id(suite, active_epoch, offerer, joiner)?;
+        Ok(Self {
+            config,
+            local_role,
+            active_offerer: offerer,
+            active_joiner: joiner,
+            active_epoch,
+            validation_attempts: 0,
+            outstanding: None,
+            budgets: Vec::new(),
+            answered_challenges_session: 0,
+            answered_by_tuple: Vec::new(),
+        })
+    }
+
+    /// Exchange role of the local peer.
+    pub fn role(&self) -> ReachRole {
+        self.local_role
+    }
+
+    /// Active endpoints in local perspective (`local`, `remote`).
+    pub fn active_endpoints(&self) -> (SocketAddr, SocketAddr) {
+        match self.local_role {
+            ReachRole::Offerer => (self.active_offerer, self.active_joiner),
+            ReachRole::Joiner => (self.active_joiner, self.active_offerer),
+        }
+    }
+
+    /// Current committed path epoch.
+    pub fn active_epoch(&self) -> u64 {
+        self.active_epoch
+    }
+
+    /// Whether a migration validation transaction is outstanding.
+    pub fn validating(&self) -> bool {
+        self.outstanding.is_some()
+    }
+
+    /// Observe authenticated ordinary traffic from `remote`.
+    ///
+    /// `bytes_received` must be the UDP datagram length. Only authenticated
+    /// traffic may be reported here. Traffic from the active tuple only updates
+    /// accounting; traffic from a new tuple may trigger validation but never
+    /// commits the endpoint directly.
+    pub fn observe_authenticated_remote(
+        &mut self,
+        suite: &dyn CryptoSuite,
+        remote: SocketAddr,
+        bytes_received: usize,
+        rng: &mut dyn Randomness,
+        now_ms: u64,
+    ) -> Result<Vec<MigrationAction>, ReachError> {
+        self.credit_remote(remote, bytes_received, now_ms);
+        let (_, active_remote) = self.active_endpoints();
+        if remote == active_remote {
+            return Ok(vec![]);
+        }
+        if let Some(outstanding) = &self.outstanding {
+            let (_, candidate_remote) = self.endpoints_for(outstanding.offerer, outstanding.joiner);
+            if remote != candidate_remote {
+                return Ok(vec![]);
+            }
+        }
+        if self.outstanding.is_some() || self.validation_attempts >= self.config.max_validations {
+            return Ok(vec![]);
+        }
+
+        let (local, _) = self.active_endpoints();
+        let (offerer, joiner) = match self.local_role {
+            ReachRole::Offerer => (local, remote),
+            ReachRole::Joiner => (remote, local),
+        };
+        let epoch = self
+            .active_epoch
+            .checked_add(1)
+            .ok_or(ReachError::WireFormat("migration path epoch overflow"))?;
+        let exact_id = exact_path_id(suite, epoch, offerer, joiner)?;
+        if !self.budget_allows(remote) {
+            return Ok(vec![MigrationAction::ProbeSuppressed { remote }]);
+        }
+        let mut transaction = [0u8; PATH_PROBE_TRANSACTION_LEN];
+        rng.fill(&mut transaction);
+        self.validation_attempts = self.validation_attempts.saturating_add(1);
+        self.outstanding = Some(OutstandingMigration {
+            offerer,
+            joiner,
+            exact_id,
+            transaction,
+            epoch,
+            deadline_ms: now_ms.saturating_add(self.config.timeout_ms),
+            next_send_ms: now_ms.saturating_add(self.config.initial_rto_ms),
+            rto_ms: self.config.initial_rto_ms,
+            attempts_sent: 1,
+        });
+        self.charge_remote(remote);
+        Ok(vec![MigrationAction::SendProbe {
+            kind: PathProbeKind::Challenge,
+            transaction,
+            identifier: exact_id,
+            local,
+            remote,
+        }])
+    }
+
+    /// Process an authenticated decoded exact-path probe.
+    ///
+    /// Migration responses are accepted on the challenged tuple or on the
+    /// currently validated old tuple. Unknown authenticated challenges are
+    /// answered echo-style, subject to strict rate limits, because the receiver
+    /// of a NAT-rebinding challenge generally cannot know its new public tuple
+    /// and therefore cannot recompute the challenger’s exact-path identifier.
+    pub fn on_probe(
+        &mut self,
+        probe: &PathProbe,
+        local: SocketAddr,
+        remote: SocketAddr,
+        now_ms: u64,
+    ) -> Vec<MigrationAction> {
+        let mut out = Vec::new();
+        self.expire(now_ms, &mut out);
+        self.credit_remote(remote, PATH_PROBE_LEN, now_ms);
+        match probe.kind {
+            PathProbeKind::Response => {
+                let Some(done) = self.outstanding.clone() else {
+                    return out;
+                };
+                if probe.transaction != done.transaction || probe.pair_id != done.exact_id {
+                    return out;
+                }
+                let (candidate_local, candidate_remote) =
+                    self.endpoints_for(done.offerer, done.joiner);
+                let (active_local, active_remote) = self.active_endpoints();
+                let on_candidate = local == candidate_local && remote == candidate_remote;
+                let on_old_valid = local == active_local && remote == active_remote;
+                if !on_candidate && !on_old_valid {
+                    return out;
+                }
+                let (_, previous_remote) = self.active_endpoints();
+                let port_only = previous_remote.ip() == candidate_remote.ip()
+                    && active_local == candidate_local
+                    && previous_remote.port() != candidate_remote.port();
+                self.active_offerer = done.offerer;
+                self.active_joiner = done.joiner;
+                self.active_epoch = done.epoch;
+                self.outstanding = None;
+                out.push(MigrationAction::MigrationSucceeded {
+                    epoch: done.epoch,
+                    local: candidate_local,
+                    remote: candidate_remote,
+                    port_only,
+                });
+            }
+            PathProbeKind::Challenge => {
+                if self.admit_challenge(remote, now_ms) {
+                    out.push(MigrationAction::SendProbe {
+                        kind: PathProbeKind::Response,
+                        transaction: probe.transaction,
+                        identifier: probe.pair_id,
+                        local,
+                        remote,
+                    });
+                }
+            }
+            PathProbeKind::Nomination => {}
+        }
+        out
+    }
+
+    /// Drive migration retransmission and expiry.
+    pub fn poll(&mut self, now_ms: u64) -> Vec<MigrationAction> {
+        let mut out = Vec::new();
+        self.expire(now_ms, &mut out);
+        let Some(mut outstanding) = self.outstanding.clone() else {
+            return out;
+        };
+        if outstanding.attempts_sent >= self.config.max_attempts
+            || outstanding.next_send_ms > now_ms
+        {
+            return out;
+        }
+        let (local, remote) = self.endpoints_for(outstanding.offerer, outstanding.joiner);
+        if !self.budget_allows(remote) {
+            out.push(MigrationAction::ProbeSuppressed { remote });
+            return out;
+        }
+        self.charge_remote(remote);
+        outstanding.attempts_sent = outstanding.attempts_sent.saturating_add(1);
+        outstanding.rto_ms = outstanding
+            .rto_ms
+            .saturating_mul(2)
+            .min(self.config.max_rto_ms);
+        outstanding.next_send_ms = now_ms.saturating_add(outstanding.rto_ms);
+        let transaction = outstanding.transaction;
+        let identifier = outstanding.exact_id;
+        self.outstanding = Some(outstanding);
+        out.push(MigrationAction::SendProbe {
+            kind: PathProbeKind::Challenge,
+            transaction,
+            identifier,
+            local,
+            remote,
+        });
+        out
+    }
+
+    /// Next time at which `poll` should be called for the outstanding migration.
+    pub fn next_wake_ms(&self) -> Option<u64> {
+        self.outstanding.as_ref().map(|outstanding| {
+            if outstanding.attempts_sent < self.config.max_attempts {
+                outstanding.next_send_ms.min(outstanding.deadline_ms)
+            } else {
+                outstanding.deadline_ms
+            }
+        })
+    }
+
+    fn expire(&mut self, now_ms: u64, out: &mut Vec<MigrationAction>) {
+        if self
+            .outstanding
+            .as_ref()
+            .is_some_and(|outstanding| now_ms >= outstanding.deadline_ms)
+        {
+            if let Some(done) = self.outstanding.take() {
+                let (_, remote) = self.endpoints_for(done.offerer, done.joiner);
+                out.push(MigrationAction::MigrationFailed { remote });
+            }
+        }
+    }
+
+    fn endpoints_for(&self, offerer: SocketAddr, joiner: SocketAddr) -> (SocketAddr, SocketAddr) {
+        match self.local_role {
+            ReachRole::Offerer => (offerer, joiner),
+            ReachRole::Joiner => (joiner, offerer),
+        }
+    }
+
+    fn credit_remote(&mut self, remote: SocketAddr, bytes: usize, now_ms: u64) {
+        if let Some(entry) = self.budgets.iter_mut().find(|entry| entry.remote == remote) {
+            entry.received_bytes = entry.received_bytes.saturating_add(bytes);
+            entry.last_seen_ms = now_ms;
+            return;
+        }
+        if self.budgets.len() >= self.config.max_tracked_tuples {
+            if let Some((oldest, _)) = self
+                .budgets
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.last_seen_ms)
+            {
+                self.budgets.remove(oldest);
+            }
+        }
+        self.budgets.push(TupleBudget {
+            remote,
+            received_bytes: bytes,
+            sent_bytes: 0,
+            last_seen_ms: now_ms,
+        });
+    }
+
+    fn budget_allows(&self, remote: SocketAddr) -> bool {
+        self.budgets
+            .iter()
+            .find(|entry| entry.remote == remote)
+            .is_some_and(|entry| {
+                entry.sent_bytes.saturating_add(PATH_PROBE_LEN)
+                    <= entry.received_bytes.saturating_mul(3)
+            })
+    }
+
+    fn charge_remote(&mut self, remote: SocketAddr) {
+        if let Some(entry) = self.budgets.iter_mut().find(|entry| entry.remote == remote) {
+            entry.sent_bytes = entry.sent_bytes.saturating_add(PATH_PROBE_LEN);
+        }
+    }
+
+    fn admit_challenge(&mut self, remote: SocketAddr, now_ms: u64) -> bool {
+        if self.answered_challenges_session >= self.config.max_answered_challenges_session {
+            return false;
+        }
+        let index = self
+            .answered_by_tuple
+            .iter()
+            .position(|(tuple, _, _)| *tuple == remote);
+        let (count, last) = index
+            .and_then(|index| self.answered_by_tuple.get(index).copied())
+            .map(|(_, count, last)| (count, last))
+            .unwrap_or((0, None));
+        if count >= self.config.max_answered_challenges_per_tuple {
+            return false;
+        }
+        let ready = last.map_or(0, |last| {
+            last.saturating_add(self.config.min_answered_challenge_interval_ms)
+        });
+        if ready > now_ms {
+            return false;
+        }
+        if let Some(index) = index {
+            self.answered_by_tuple[index].1 += 1;
+            self.answered_by_tuple[index].2 = Some(now_ms);
+        } else {
+            if self.answered_by_tuple.len() >= self.config.max_tracked_tuples {
+                if let Some((oldest, _)) = self
+                    .answered_by_tuple
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, (_, _, last))| last.unwrap_or(0))
+                {
+                    self.answered_by_tuple.remove(oldest);
+                }
+            }
+            self.answered_by_tuple.push((remote, 1, Some(now_ms)));
+        }
+        self.answered_challenges_session += 1;
+        true
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use vallum_crypto::Randomness;
+    use vallum_crypto_sdk::Suite;
+
+    use super::*;
+
+    struct TestRng(u64);
+
+    impl Randomness for TestRng {
+        fn fill(&mut self, out: &mut [u8]) {
+            for byte in out {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *byte = (self.0 >> 32) as u8;
+            }
+        }
+    }
+
+    fn addr(input: &str) -> SocketAddr {
+        input.parse().expect("test socket address")
+    }
+
+    fn offerer_addr() -> SocketAddr {
+        addr("192.0.2.1:4000")
+    }
+
+    fn joiner_addr() -> SocketAddr {
+        addr("192.0.2.2:4000")
+    }
+
+    fn validator(role: ReachRole) -> MigrationValidator {
+        MigrationValidator::new(&Suite::PostLatticeDual, role, offerer_addr(), joiner_addr())
+            .expect("validator fixture")
+    }
+
+    fn trigger(
+        validator: &mut MigrationValidator,
+        remote: SocketAddr,
+        bytes: usize,
+        now_ms: u64,
+    ) -> Vec<MigrationAction> {
+        let mut rng = TestRng(1);
+        validator
+            .observe_authenticated_remote(&Suite::PostLatticeDual, remote, bytes, &mut rng, now_ms)
+            .expect("migration trigger")
+    }
+
+    fn started_challenge(
+        validator: &mut MigrationValidator,
+        remote: SocketAddr,
+    ) -> ([u8; PATH_PROBE_TRANSACTION_LEN], [u8; 16]) {
+        let actions = trigger(validator, remote, 100, 0);
+        assert_eq!(actions.len(), 1);
+        let MigrationAction::SendProbe {
+            kind,
+            transaction,
+            identifier,
+            ..
+        } = actions[0]
+        else {
+            panic!("migration trigger must emit a challenge")
+        };
+        assert_eq!(kind, PathProbeKind::Challenge);
+        (transaction, identifier)
+    }
+
+    #[test]
+    fn migration_probe_waits_for_three_times_received_budget() {
+        let mut validator = validator(ReachRole::Offerer);
+        let remote = addr("192.0.2.2:5000");
+        let first = trigger(&mut validator, remote, 20, 0);
+        assert_eq!(first, vec![MigrationAction::ProbeSuppressed { remote }]);
+        assert!(!validator.validating());
+
+        let second = trigger(&mut validator, remote, 20, 10);
+        assert_eq!(second.len(), 1);
+        assert!(matches!(
+            second[0],
+            MigrationAction::SendProbe {
+                kind: PathProbeKind::Challenge,
+                ..
+            }
+        ));
+        assert!(validator.validating());
+    }
+
+    #[test]
+    fn correct_response_on_candidate_tuple_commits_port_only_migration() {
+        let mut validator = validator(ReachRole::Offerer);
+        let remote = addr("192.0.2.2:5000");
+        let (transaction, identifier) = started_challenge(&mut validator, remote);
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: identifier,
+        };
+        let actions = validator.on_probe(&response, offerer_addr(), remote, 100);
+        assert_eq!(
+            actions,
+            vec![MigrationAction::MigrationSucceeded {
+                epoch: 1,
+                local: offerer_addr(),
+                remote,
+                port_only: true,
+            }]
+        );
+        assert_eq!(validator.active_epoch(), 1);
+        assert_eq!(validator.active_endpoints(), (offerer_addr(), remote));
+        assert!(!validator.validating());
+    }
+
+    #[test]
+    fn correct_response_may_arrive_on_old_valid_tuple() {
+        let mut validator = validator(ReachRole::Offerer);
+        let remote = addr("198.51.100.8:5000");
+        let (transaction, identifier) = started_challenge(&mut validator, remote);
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: identifier,
+        };
+        let actions = validator.on_probe(&response, offerer_addr(), joiner_addr(), 100);
+        assert!(matches!(
+            actions[0],
+            MigrationAction::MigrationSucceeded {
+                epoch: 1,
+                port_only: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn wrong_transaction_identifier_or_tuple_does_not_commit_migration() {
+        let mut validator = validator(ReachRole::Offerer);
+        let remote = addr("198.51.100.8:5000");
+        let (transaction, identifier) = started_challenge(&mut validator, remote);
+        let mut wrong_tx = transaction;
+        wrong_tx[0] ^= 1;
+        for probe in [
+            PathProbe {
+                kind: PathProbeKind::Response,
+                transaction: wrong_tx,
+                pair_id: identifier,
+            },
+            PathProbe {
+                kind: PathProbeKind::Response,
+                transaction,
+                pair_id: [0u8; 16],
+            },
+        ] {
+            assert!(validator
+                .on_probe(&probe, offerer_addr(), remote, 100)
+                .is_empty());
+        }
+        let valid = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: identifier,
+        };
+        assert!(validator
+            .on_probe(&valid, offerer_addr(), addr("203.0.113.9:5000"), 100)
+            .is_empty());
+        assert!(validator.validating());
+    }
+
+    #[test]
+    fn retransmission_reuses_transaction_and_expiry_retains_old_path() {
+        let mut validator = validator(ReachRole::Offerer);
+        let remote = addr("198.51.100.8:5000");
+        let (transaction, _) = started_challenge(&mut validator, remote);
+        let retransmit = validator.poll(500);
+        assert_eq!(retransmit.len(), 1);
+        assert!(matches!(
+            retransmit[0],
+            MigrationAction::SendProbe {
+                kind: PathProbeKind::Challenge,
+                transaction: tx,
+                ..
+            } if tx == transaction
+        ));
+
+        let expired = validator.poll(4_000);
+        assert_eq!(expired, vec![MigrationAction::MigrationFailed { remote }]);
+        assert_eq!(
+            validator.active_endpoints(),
+            (offerer_addr(), joiner_addr())
+        );
+        assert_eq!(validator.active_epoch(), 0);
+    }
+
+    #[test]
+    fn joiner_orients_migration_challenge_by_exchange_role() {
+        let mut validator = validator(ReachRole::Joiner);
+        let remote = addr("192.0.2.1:5000");
+        let actions = trigger(&mut validator, remote, 100, 0);
+        let MigrationAction::SendProbe {
+            local,
+            remote: action_remote,
+            ..
+        } = actions[0]
+        else {
+            panic!("migration trigger must emit a challenge")
+        };
+        assert_eq!(local, joiner_addr());
+        assert_eq!(action_remote, remote);
+    }
+
+    #[test]
+    fn unknown_challenges_are_echoed_once_per_rate_limit_interval() {
+        let mut validator = validator(ReachRole::Offerer);
+        let probe = PathProbe {
+            kind: PathProbeKind::Challenge,
+            transaction: [7u8; PATH_PROBE_TRANSACTION_LEN],
+            pair_id: [8u8; 16],
+        };
+        let remote = addr("198.51.100.8:5000");
+        let first = validator.on_probe(&probe, offerer_addr(), remote, 1_000);
+        assert_eq!(first.len(), 1);
+        assert!(matches!(
+            first[0],
+            MigrationAction::SendProbe {
+                kind: PathProbeKind::Response,
+                identifier,
+                ..
+            } if identifier == [8u8; 16]
+        ));
+        assert!(validator
+            .on_probe(&probe, offerer_addr(), remote, 1_001)
+            .is_empty());
+        assert_eq!(
+            validator
+                .on_probe(&probe, offerer_addr(), remote, 1_020)
+                .len(),
+            1
+        );
+    }
+}

@@ -124,6 +124,8 @@ For migration validation, a correct response validates the tuple that was challe
 
 A port-only change may retain RTT/loss/path-quality state after successful validation because it is commonly NAT rebinding. An IP-address or interface change resets path-quality state. Statically configured or pinned peers may reject migration entirely under local policy.
 
+The selected path starts at validation epoch zero. A migration candidate uses `active_epoch + 1`; failed candidates do not commit that epoch, while success advances the active epoch and rotates freshness into the new exact-path context. Because a NAT-rebound receiver may not know its new public mapping, it cannot necessarily recompute the challenger's exact-path identifier. It therefore echo-answers authenticated migration-domain challenges under strict rate limits. This echo does not authorize migration: only the challenger's unpredictable-transaction validation can commit the tuple. Active freshness probes must be routed to freshness handling before this migration echo fallback.
+
 ### 8. Anti-amplification is context-specific and remains a hard ceiling
 
 QUIC's three-times-received rule cannot apply literally to the first exchanged-candidate probe: before that probe, zero bytes have been received from the candidate tuple, so the allowance would be zero and validation could never start. Vallum therefore separates initial candidate probing from post-selection migration instead of pretending one budget rule fits both.
