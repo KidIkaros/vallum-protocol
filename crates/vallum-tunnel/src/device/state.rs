@@ -102,6 +102,8 @@ pub(super) struct Peer {
     /// When this peer was last offered a reactive re-handshake from the data
     /// plane, so reinitiation stays within ADR-0019's per-peer budget.
     pub(super) last_reinit_ms: Option<u64>,
+    /// When endpoint validation was last triggered for this peer.
+    pub(super) last_endpoint_validation_ms: Option<u64>,
     pub(super) timestamp_guard: Tai64nGuard,
     pub(super) shaper: Shaper,
     pub(super) blocked_until: Option<u64>,
@@ -278,6 +280,7 @@ impl Peer {
             handshake: Handshake::Idle,
             timers: Timers::new(now_ms),
             last_reinit_ms: None,
+            last_endpoint_validation_ms: None,
             timestamp_guard: Tai64nGuard::new(),
             shaper,
             blocked_until: None,

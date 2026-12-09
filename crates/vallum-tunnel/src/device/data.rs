@@ -10,6 +10,9 @@ use super::*;
 /// cadence.
 pub(super) const PASSIVE_REINIT_INTERVAL_MS: u64 = 15_000;
 
+/// Minimum spacing between endpoint-validation triggers for one peer.
+pub(super) const ENDPOINT_VALIDATION_TRIGGER_INTERVAL_MS: u64 = 500;
+
 /// The largest `Pad` target among a shaper's effects, if any.
 ///
 /// The maximum, not the last: if two machines pad the same packet, the larger
@@ -71,7 +74,16 @@ impl Device {
         // ordinary traffic. Initial endpoint establishment belongs to the
         // handshake; data-plane tuple changes are validation triggers only. The
         // host commits them through EndpointValidated.
-        if self.peers[index].endpoint != Some(source) && !self.peers[index].config.pin_endpoint() {
+        let validation_due = self.peers[index]
+            .last_endpoint_validation_ms
+            .is_none_or(|last| {
+                clock.monotonic_ms >= last.saturating_add(ENDPOINT_VALIDATION_TRIGGER_INTERVAL_MS)
+            });
+        if self.peers[index].endpoint != Some(source)
+            && !self.peers[index].config.pin_endpoint()
+            && validation_due
+        {
+            self.peers[index].last_endpoint_validation_ms = Some(clock.monotonic_ms);
             out.push(Action::EndpointValidationRequired {
                 peer: PeerId::from_index(index),
                 source,
