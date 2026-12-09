@@ -84,9 +84,9 @@ Both sides may initiate ordinary checks. Receiving an authenticated challenge on
 
 `VRP2` challenge/response is sufficient for validation but not selection. Before implementation, the wire primitive gains a nomination request kind or an equivalent authenticated nomination flag.
 
-The offerer is the controlling side and eventually nominates exactly one valid pair. Nomination is a challenge-like transaction on an already valid pair:
+The offerer is the controlling side and eventually nominates exactly one valid pair. The initial default nomination policy is conservative: a lower-priority valid pair is not nominated while a higher-priority pair may still succeed, although host policy may explicitly trade path quality for lower latency. Nomination is a challenge-like transaction on a pair the controlling side believes is valid. If the controlled side has not yet validated that pair, the nomination triggers validation rather than being discarded:
 
-- the joiner answers the nomination and also performs a triggered validation transaction on that pair if one is not already outstanding;
+- the joiner answers the nomination and performs a triggered validation transaction on that pair if one is not already outstanding, regardless of whether the pair was previously valid on the controlled side;
 - the joiner marks the pair nominated only when that triggered transaction succeeds, so it has positive evidence rather than assuming its nomination response arrived;
 - the offerer marks the pair nominated when the authenticated response to its nomination transaction succeeds;
 - loss is repaired by retransmitting the same nomination transaction until it expires, after which the controlling side may retry nomination of the same pair with a fresh transaction subject to the validation-session budget;
@@ -229,6 +229,7 @@ Implementation of this ADR is not complete until the protocol has deterministic 
 - advertised-candidate/local-base inventory separation;
 - candidate-priority and pair-priority ordering, including multihomed ties;
 - exact-tuple initial challenge/response success and failure;
+- redundant base/remote pair pruning, retransmission backoff, probe pacing, transaction expiry, outstanding-check caps, and bounded nomination retry;
 - wrong transaction, wrong pair, wrong role, replay, tamper, and expired transaction handling;
 - triggered reciprocal checks;
 - nomination success, retransmission, double-nomination rejection, and nomination-before-payload enforcement;

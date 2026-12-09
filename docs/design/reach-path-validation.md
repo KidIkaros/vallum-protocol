@@ -84,9 +84,9 @@ For migration/rebinding validation after a session exists, Vallum should follow 
 
 This is stricter than QUIC about payload traffic and simpler for Vallum: probes may go to unvalidated tuples, but ordinary encrypted payloads wait for validation.
 
-### 4. `VRP2` needs nomination before the state machine is frozen
+### 4. `VRP2` nomination semantics
 
-The current `VRP2` codec has challenge and response only. Before implementation hardens, it needs an explicit nomination request shape or equivalent flag. A nomination is a challenge-like transaction on an already valid pair. The joiner answers it and also performs a triggered validation transaction on the same pair; it marks the pair nominated only when that triggered transaction succeeds, rather than assuming its nomination response arrived. The offerer marks the pair nominated when the response to its nomination succeeds. Loss is handled first by retransmission of the same nomination transaction and then by a bounded retry with a fresh transaction. There is no aggressive re-nomination within one path-validation session.
+The `VRP2` codec therefore includes an explicit nomination request kind rather than overloading an ordinary challenge. A nomination is a challenge-like transaction on a pair the controlling side believes is valid. If the controlled side has not yet validated it, the nomination triggers validation rather than being discarded. The joiner answers it and also performs a triggered validation transaction on the same pair; it marks the pair nominated only when that triggered transaction succeeds, rather than assuming its nomination response arrived. The offerer marks the pair nominated when the response to its nomination succeeds. The default policy waits until higher-priority pairs have succeeded or failed before nominating a lower-priority valid pair; hosts may explicitly choose a lower-latency policy. Loss is handled first by retransmission of the same nomination transaction and then by a bounded retry with a fresh transaction. There is no aggressive re-nomination within one path-validation session.
 
 ### Probe identity after selection
 
@@ -118,6 +118,6 @@ local destination address/interface identity + remote source address + bytes + t
 
 A single UDP socket can often cover multiple local addresses, but portable Rust socket APIs do not always expose the packet destination address. Linux uses `IP_PKTINFO` / `IPV6_PKTINFO`; other platforms have different mechanisms. Therefore the core should be written against tuple metadata, while host integration decides whether to use one socket with packet-info ancillary data or several address-specific sockets. Probes must use the same UDP socket/port namespace that will carry Vallum traffic; otherwise validation does not validate the real path.
 
-## Open implementation constants
+## Implementation constants now chosen
 
-The first implementation still needs concrete local-policy constants for probe retransmission, maximum validation duration, maximum outstanding checks, probe pacing, and checklist caps. These do not need wire consensus, but they must be explicit, testable, and documented. QUIC's anti-amplification ceiling is a hard security ceiling, not a performance target.
+The first sans-IO checklist uses explicit local-policy defaults: 4-second transaction lifetime, 500-ms initial retransmission timeout, 1.5-second maximum retransmission timeout, four total transmissions counting the initial send, at most eight outstanding local transactions, 20-ms spacing for timer-driven retransmissions, at most two fresh nomination attempts per pair, and at most 100 ordered candidate pairs. These values are not wire consensus constants, but they are documented and deterministically tested. QUIC's anti-amplification ceiling remains a hard security ceiling, not a performance target.

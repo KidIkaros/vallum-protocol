@@ -14,6 +14,9 @@ use crate::ReachError;
 /// Maximum endpoint candidates advertised by a peer.
 pub const MAX_CANDIDATES: usize = 16;
 
+/// Maximum candidate pairs retained in one ordered direct-path checklist.
+pub const MAX_CANDIDATE_PAIRS: usize = 100;
+
 /// Which role a peer occupied in the Reach pairing exchange.
 ///
 /// Roles remain useful after pairing because candidate pairs are ordered and
@@ -230,6 +233,7 @@ pub fn ordered_candidate_pairs(
             .cmp(&a.priority())
             .then_with(|| (a.offerer, a.joiner).cmp(&(b.offerer, b.joiner)))
     });
+    pairs.truncate(MAX_CANDIDATE_PAIRS);
     Ok(pairs)
 }
 
@@ -258,9 +262,9 @@ pub(crate) fn validate_candidate_address(addr: SocketAddr) -> Result<(), ReachEr
         return Err(ReachError::WireFormat("candidate IP is not unicast"));
     }
     match addr {
-        SocketAddr::V4(v4) if v4.ip().is_broadcast() => {
+        SocketAddr::V4(v4) if v4.ip().is_broadcast() || v4.ip().is_loopback() => {
             return Err(ReachError::WireFormat(
-                "candidate IPv4 broadcast is invalid",
+                "candidate IPv4 broadcast/loopback is invalid",
             ));
         }
         SocketAddr::V6(v6) if v6.flowinfo() != 0 || v6.scope_id() != 0 => {
@@ -271,6 +275,9 @@ pub(crate) fn validate_candidate_address(addr: SocketAddr) -> Result<(), ReachEr
         _ => {}
     }
     if let IpAddr::V6(v6) = ip {
+        if v6.is_loopback() {
+            return Err(ReachError::WireFormat("candidate IPv6 loopback is invalid"));
+        }
         if v6.is_unicast_link_local() {
             return Err(ReachError::WireFormat(
                 "candidate IPv6 link-local requires a scope",

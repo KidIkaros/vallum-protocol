@@ -4,7 +4,8 @@
 //!
 //! Pure sans-IO zero-trust peer discovery, 3-word pairing, capability
 //! compilation, self-certifying DNS fingerprint verification, and blind
-//! rendezvous mailbox codecs plus typed direct-path candidate ordering.
+//! rendezvous mailbox codecs plus typed direct-path candidate ordering and a
+//! sans-IO ICE-lite candidate checklist.
 //!
 //! This crate depends solely on [`vallum_crypto`] and contains no OS network
 //! I/O and `#![forbid(unsafe_code)]`.
@@ -26,7 +27,9 @@ pub mod phrase;
 pub mod probe;
 
 pub use capability::{compile_allowed_ips, ReachCapability, MAX_SERVICE_PORTS};
-pub use checklist::{PairState, PathAction, PathChecklist};
+pub use checklist::{
+    ChecklistConfig, PairState, PathAction, PathChecklist, PathChecklistStatus, PathPoll,
+};
 pub use dns::{
     format_dns_txt, parse_dns_txt, public_line_fingerprint, verify_public_line, DnsReachRecord,
 };
@@ -40,16 +43,16 @@ pub use mailbox::{
     MAX_MAILBOX_PACKET, MAX_MAILBOX_PAYLOAD,
 };
 pub use path::{
-    ordered_candidate_pairs, CandidatePair, CandidateProvenance, ReachCandidate, ReachRole,
-    MAX_CANDIDATES,
+    ordered_candidate_pairs, CandidatePair, CandidateProvenance, LocalReachCandidate,
+    ReachCandidate, ReachRole, MAX_CANDIDATES, MAX_CANDIDATE_PAIRS,
 };
 pub use phrase::{
     derive_auto_slot, derive_phrase_slot, epoch_window, generate_phrase, lookup_word, parse_phrase,
     word_at, ReachPhrase, SlotCredentials, EPOCH_WINDOW_SECS, MAX_CHANNEL, MIN_CHANNEL, WORDLIST,
 };
 pub use probe::{
-    candidate_pair_id, decode_path_probe, encode_path_probe, verify_path_probe, PathProbe,
-    PathProbeKind, PATH_PROBE_LEN, PATH_PROBE_TRANSACTION_LEN,
+    candidate_pair_id, decode_path_probe, encode_path_probe, exact_path_id, verify_path_probe,
+    PathProbe, PathProbeKind, PATH_PROBE_LEN, PATH_PROBE_TRANSACTION_LEN,
 };
 
 /// Structured error surfaced by sans-IO Reach operations.
@@ -540,7 +543,12 @@ mod tests {
 
         // IPv6 scope/flow state cannot be represented in the candidate wire
         // format, and v4-mapped IPv6 would make family-pairing semantics ambiguous.
-        for rejected in ["[fe80::1%3]:40010", "[::ffff:192.0.2.9]:40010"] {
+        for rejected in [
+            "[fe80::1%3]:40010",
+            "[::ffff:192.0.2.9]:40010",
+            "127.0.0.1:40010",
+            "[::1]:40010",
+        ] {
             assert!(crate::path::write_candidates(
                 &[ReachCandidate::host(
                     rejected.parse().expect("rejected addr")
@@ -607,6 +615,28 @@ mod tests {
             incorrectly_swapped.priority(),
             "pair priority is role-oriented; both peers must keep offerer/joiner order"
         );
+    }
+
+    #[test]
+    fn candidate_pair_ordering_is_capped_at_protocol_limit() {
+        let offerer: Vec<_> = (0..11u16)
+            .map(|i| {
+                ReachCandidate::host(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(192, 0, 2, i as u8 + 1)),
+                    40_000 + i,
+                ))
+            })
+            .collect();
+        let joiner: Vec<_> = (0..11u16)
+            .map(|i| {
+                ReachCandidate::host(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(198, 51, 100, i as u8 + 1)),
+                    41_000 + i,
+                ))
+            })
+            .collect();
+        let pairs = ordered_candidate_pairs(&offerer, &joiner).expect("pairs");
+        assert_eq!(pairs.len(), crate::path::MAX_CANDIDATE_PAIRS);
     }
 
     #[test]
