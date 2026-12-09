@@ -218,6 +218,8 @@ pub enum Event {
     EndpointValidated {
         /// Which peer validated.
         peer: PeerId,
+        /// The exact local socket on which the path was validated.
+        local: SocketAddr,
         /// The newly validated remote endpoint.
         source: SocketAddr,
     },
@@ -332,9 +334,13 @@ pub struct PeerStats {
     pub tx_bytes: u64,
     /// Wire bytes received for this peer.
     pub rx_bytes: u64,
-    /// Datagrams sent in the most recent delivery window.
+    /// Datagrams sent in the most recent path-scoped delivery window.
+    ///
+    /// This is advisory evidence, not a loss measurement or a route-control
+    /// verdict. The window resets after a non-port-only validated migration.
     pub window_sent: u64,
-    /// Datagrams received and opened in the most recent delivery window.
+    /// Datagrams received and opened in the most recent path-scoped delivery
+    /// window, with the same diagnostic-only meaning as [`Self::window_sent`].
     pub window_received: u64,
     /// When a datagram from this peer last opened, on the device's monotonic
     /// clock (milliseconds). `None` means nothing has ever arrived.
@@ -988,7 +994,11 @@ impl Device {
             Event::OutboundIp { packet } => {
                 self.on_outbound_ip(clock, packet, rng, &mut out);
             }
-            Event::EndpointValidated { peer, source } => {
+            Event::EndpointValidated {
+                peer,
+                local,
+                source,
+            } => {
                 if let Some(index) = self
                     .peers
                     .get(peer.index())
@@ -996,7 +1006,20 @@ impl Device {
                     .map(|_| peer.index())
                 {
                     if self.endpoint_allowed(index, source) {
-                        self.peers[index].endpoint = Some(source);
+                        let peer = &mut self.peers[index];
+                        let unchanged =
+                            peer.endpoint == Some(source) && peer.endpoint_local == Some(local);
+                        let port_only_rebinding = peer.endpoint.is_some_and(|old| {
+                            old.ip() == source.ip() && old.port() != source.port()
+                        }) && peer.endpoint_local == Some(local);
+                        if !unchanged && !port_only_rebinding {
+                            peer.window = state::DeliveryWindow {
+                                started_ms: clock.monotonic_ms,
+                                ..state::DeliveryWindow::default()
+                            };
+                        }
+                        peer.endpoint = Some(source);
+                        peer.endpoint_local = Some(local);
                     }
                 }
             }

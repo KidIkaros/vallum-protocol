@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Reach consent-probe telemetry: challenges sent, responses received, retired unanswered probes, and RFC 6298-style probe RTT estimates, exposed separately from control-plane path status.
+- Tunnel validated-endpoint commits now carry the exact local socket, and delivery-window measurements reset on non-port-only validated migration while cumulative peer counters are preserved.
+
 ### Changed — Reach hardening
 
 - **Breaking `vallum-reach` API hardening**: successful `ReachOfferer::accept_join` and `ReachJoiner::finish` now return `UnconfirmedReachOutcome` rather than releasing `ReachOutcome` directly. The wrapper exposes only the confirmation spark; callers must explicitly consume it with `confirm_match()` before session keys, path keys, peer metadata, or enrollment material become available. This makes accidental enrollment before human verification impossible through the normal API. Auto-Reach may confirm immediately because its PRS is already high-entropy vault-root material.

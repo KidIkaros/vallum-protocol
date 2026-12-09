@@ -93,6 +93,10 @@ pub(super) struct Peer {
     /// windows. Empty outside a rotation.
     pub(super) previous: Vec<([u8; PEER_HINT_SIZE], PeerIdentity, Option<Validity>)>,
     pub(super) endpoint: Option<SocketAddr>,
+    /// Exact local socket paired with `endpoint` by host validation.
+    /// Configured endpoints have no validated local component until migration
+    /// validation supplies one.
+    pub(super) endpoint_local: Option<SocketAddr>,
     pub(super) session: Option<Session>,
     /// The index of the epoch retained receive-only, kept so it can be unmapped
     /// when that epoch is erased.
@@ -275,6 +279,7 @@ impl Peer {
             hint,
             previous,
             endpoint,
+            endpoint_local: None,
             session: None,
             previous_own_index: None,
             handshake: Handshake::Idle,

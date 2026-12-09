@@ -720,11 +720,63 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         clock,
         Event::EndpointValidated {
             peer: a_peer,
+            local: endpoint(B_EP),
             source: migrated,
         },
         &mut entry.rng,
     );
     assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(migrated));
+
+    net.outbound(0, ipv4(A_IP, B_IP, b"after validation"));
+    net.settle();
+    let before = net.hosts[1]
+        .device
+        .stats(a_peer)
+        .expect("peer stats")
+        .window_received;
+    assert!(
+        before > 0,
+        "established traffic must populate the delivery window"
+    );
+
+    // A same-IP port-only rebinding retains path-scoped measurement state.
+    let rebound = endpoint("10.0.0.1:51822");
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            local: endpoint(B_EP),
+            source: rebound,
+        },
+        &mut entry.rng,
+    );
+    assert_eq!(
+        net.hosts[1]
+            .device
+            .stats(a_peer)
+            .expect("peer stats")
+            .window_received,
+        before
+    );
+
+    // An IP change is a new path even if the peer and session are unchanged.
+    let new_ip = endpoint("10.0.0.9:51822");
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            local: endpoint(B_EP),
+            source: new_ip,
+        },
+        &mut entry.rng,
+    );
+    let stats = net.hosts[1].device.stats(a_peer).expect("peer stats");
+    assert_eq!((stats.window_sent, stats.window_received), (0, 0));
+    assert!(stats.tx_bytes > 0 || stats.rx_bytes > 0);
 }
 
 #[test]
@@ -814,6 +866,7 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
         clock,
         Event::EndpointValidated {
             peer: a_peer,
+            local: endpoint(B_EP),
             source: migrated,
         },
         &mut entry.rng,

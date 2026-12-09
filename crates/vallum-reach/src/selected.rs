@@ -14,7 +14,9 @@ use std::sync::Arc;
 use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
 
 use crate::consent_driver::{ConsentDriverAction, ConsentProbeDriver};
-use crate::freshness::{ConsentConfig, ConsentFreshness, ConsentInspection, ConsentStatus};
+use crate::freshness::{
+    ConsentConfig, ConsentFreshness, ConsentInspection, ConsentProbeStats, ConsentStatus,
+};
 use crate::migration::{MigrationConfig, MigrationInspection, MigrationValidator};
 use crate::migration_driver::{MigrationDriverAction, MigrationProbeDriver};
 use crate::path::ReachRole;
@@ -213,6 +215,15 @@ impl<'a> SelectedPathDriver<'a> {
             migration: self.migration.validator().inspection(now_ms),
             next_wake_ms: self.next_wake_ms(),
         }
+    }
+
+    /// Probe-scoped telemetry for the active freshness context.
+    ///
+    /// This is deliberately separate from [`SelectedPathDriver::status`]: the
+    /// measurements describe fixed-size control probes, not ordinary data-plane
+    /// RTT, loss, throughput, or MTU.
+    pub fn probe_stats(&self) -> ConsentProbeStats {
+        self.consent.freshness().probe_stats()
     }
 
     /// Current consent status at `now_ms`.

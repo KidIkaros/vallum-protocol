@@ -520,6 +520,7 @@ impl<'a> Session<'a> {
             demo_clock(now),
             Event::EndpointValidated {
                 peer: self.peer,
+                local,
                 source: remote,
             },
             rng,

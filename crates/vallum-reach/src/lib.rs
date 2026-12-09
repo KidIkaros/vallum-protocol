@@ -46,8 +46,8 @@ pub use exchange::{
     UnconfirmedReachOutcome, MAX_PUBLIC_LINE, MAX_REACH_MSG,
 };
 pub use freshness::{
-    ConsentAction, ConsentConfig, ConsentFreshness, ConsentInspection, ConsentStatus,
-    CONSENT_EXPIRY_MS, MAX_CONSENT_REFRESH_MS, MIN_CONSENT_REFRESH_MS,
+    ConsentAction, ConsentConfig, ConsentFreshness, ConsentInspection, ConsentProbeStats,
+    ConsentStatus, CONSENT_EXPIRY_MS, MAX_CONSENT_REFRESH_MS, MIN_CONSENT_REFRESH_MS,
 };
 pub use mailbox::{
     decode_mailbox_request, decode_mailbox_response, encode_mailbox_request,

@@ -37,7 +37,7 @@ guessing.
    answered through the migration driver's rate-limited echo responder
 6. MigrationSucceeded { epoch, local, remote, .. } causes the host to:
    - rotate/rebuild ConsentProbeDriver for the new exact path and epoch
-   - inject Event::EndpointValidated { peer, source: remote } into tunnel
+   - inject Event::EndpointValidated { peer, local, source: remote } into tunnel
    - store the new active endpoint/epoch
 7. MigrationFailed leaves tunnel state unchanged
 ```

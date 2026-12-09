@@ -1,7 +1,7 @@
 # Path-quality telemetry ownership and migration reset semantics
 
 **Date**: 2026-12-09
-**Status**: design evidence and implementation proposal; not yet implemented
+**Status**: initial implementation landed: tunnel migration reset plus consent-probe RTT
 **Scope**: post-selection data-plane and control-plane measurements for tunnel/Reach composition
 
 ## Question
@@ -143,11 +143,9 @@ Proceed in phases rather than as one telemetry blob:
 
 ## Open questions for implementation review
 
-- Should path-scoped measurements be keyed by exact `(local, remote)` or only by committed remote endpoint inside `vallum-tunnel`? The tunnel currently commits only the remote endpoint, while Reach validates the exact pair. Host composition may need to preserve the local component.
 - Should delivery-window rollover remain fixed at 60 seconds, or become configuration with a deterministic default?
 - Is a helper such as `delivery_ratio()` useful, or is exposing raw counts safer because the ratio is easy to over-trust?
-- Should consent-probe RTT be exposed in `SelectedPathStatus`, or in a separate `SelectedPathProbeStats` snapshot so the status object remains control-plane-only?
 
-## Decision to ratify before coding
+## Implemented decision
 
-The recommended decision is: **keep telemetry split by observation ownership; formalize tunnel data-plane measurements as path-scoped with RFC 9000 migration reset rules; add only unambiguous single-use consent-probe RTT in Reach; do not add new telemetry wire traffic or claim true data-plane RTT/loss without feedback.**
+The implementation follows the recommended decision: **telemetry remains split by observation ownership; tunnel delivery-window measurements are path-scoped and follow RFC 9000 migration reset rules; consent-probe RTT is exposed separately from control-plane status; no telemetry wire traffic was added and no true data-plane RTT/loss is claimed.** `EndpointValidated` now carries the exact validated local socket as well as the remote endpoint so migration reset can distinguish exact-path changes.

@@ -93,6 +93,34 @@ pub struct ConsentInspection {
     pub data_active: bool,
 }
 
+/// Probe-scoped telemetry for consent freshness.
+///
+/// These measurements describe only fixed-size authenticated control probes.
+/// They are not data-plane loss, throughput, MTU, or strict network-only RTT:
+/// the sans-I/O emission time can include host dispatch delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ConsentProbeStats {
+    /// Freshness challenges emitted for the host to send.
+    pub challenges_sent: u64,
+    /// Valid responses consumed for outstanding challenges.
+    pub responses_received: u64,
+    /// Outstanding challenges retired without a valid response.
+    pub retired_unanswered: u64,
+    /// RTT of the most recent valid consent response, in milliseconds.
+    pub last_rtt_ms: Option<u64>,
+    /// Smoothed probe RTT estimate, in milliseconds.
+    pub smoothed_rtt_ms: Option<u64>,
+    /// Probe RTT variation estimate, in milliseconds.
+    pub rttvar_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutstandingChallenge {
+    transaction: [u8; PATH_PROBE_TRANSACTION_LEN],
+    sent_ms: u64,
+}
+
 /// Action emitted by the consent-freshness state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -129,8 +157,9 @@ pub struct ConsentFreshness {
     consent_expires_at_ms: u64,
     last_now_ms: u64,
     next_challenge_ms: Option<u64>,
-    outstanding: Vec<[u8; PATH_PROBE_TRANSACTION_LEN]>,
+    outstanding: Vec<OutstandingChallenge>,
     used_transactions: VecDeque<[u8; PATH_PROBE_TRANSACTION_LEN]>,
+    probe_stats: ConsentProbeStats,
     data_active: bool,
     expired: bool,
     expiry_announced: bool,
@@ -233,6 +262,7 @@ impl ConsentFreshness {
             next_challenge_ms: None,
             outstanding: Vec::new(),
             used_transactions: VecDeque::new(),
+            probe_stats: ConsentProbeStats::default(),
             data_active: true,
             expired: false,
             expiry_announced: false,
@@ -272,6 +302,14 @@ impl ConsentFreshness {
     /// Time at which the latest consent state expires.
     pub fn consent_expires_at_ms(&self) -> u64 {
         self.consent_expires_at_ms
+    }
+
+    /// Probe-scoped telemetry for this freshness context.
+    ///
+    /// The counters are cumulative for this exact-path freshness context and do
+    /// not mutate or drive the state machine.
+    pub fn probe_stats(&self) -> ConsentProbeStats {
+        self.probe_stats
     }
 
     /// Inspect the current consent state at `now_ms` without driving it.
@@ -337,11 +375,14 @@ impl ConsentFreshness {
                 let Some(pos) = self
                     .outstanding
                     .iter()
-                    .position(|tx| tx == &probe.transaction)
+                    .position(|challenge| challenge.transaction == probe.transaction)
                 else {
                     return vec![];
                 };
-                self.outstanding.remove(pos);
+                let challenge = self.outstanding.remove(pos);
+                self.probe_stats.responses_received =
+                    self.probe_stats.responses_received.saturating_add(1);
+                self.record_rtt(now_ms.saturating_sub(challenge.sent_ms));
                 self.consent_expires_at_ms = now_ms.saturating_add(self.config.expiry_ms);
                 vec![]
             }
@@ -372,8 +413,15 @@ impl ConsentFreshness {
             if let Some(transaction) = self.fresh_transaction(rng) {
                 if self.outstanding.len() >= self.config.max_outstanding {
                     self.outstanding.remove(0);
+                    self.probe_stats.retired_unanswered =
+                        self.probe_stats.retired_unanswered.saturating_add(1);
                 }
-                self.outstanding.push(transaction);
+                self.outstanding.push(OutstandingChallenge {
+                    transaction,
+                    sent_ms: now_ms,
+                });
+                self.probe_stats.challenges_sent =
+                    self.probe_stats.challenges_sent.saturating_add(1);
                 let (local, remote) = self.endpoints();
                 out.push(ConsentAction::SendProbe {
                     kind: PathProbeKind::Challenge,
@@ -406,8 +454,30 @@ impl ConsentFreshness {
     fn expire(&mut self, now_ms: u64) {
         if now_ms >= self.consent_expires_at_ms {
             self.expired = true;
+            self.probe_stats.retired_unanswered = self
+                .probe_stats
+                .retired_unanswered
+                .saturating_add(self.outstanding.len() as u64);
             self.outstanding.clear();
             self.next_challenge_ms = None;
+        }
+    }
+
+    fn record_rtt(&mut self, sample_ms: u64) {
+        self.probe_stats.last_rtt_ms = Some(sample_ms);
+        match (self.probe_stats.smoothed_rtt_ms, self.probe_stats.rttvar_ms) {
+            (None, _) => {
+                self.probe_stats.smoothed_rtt_ms = Some(sample_ms);
+                self.probe_stats.rttvar_ms = Some(sample_ms / 2);
+            }
+            (Some(smoothed), Some(variance)) => {
+                let difference = sample_ms.abs_diff(smoothed);
+                self.probe_stats.rttvar_ms = Some((3 * variance + difference) / 4);
+                self.probe_stats.smoothed_rtt_ms = Some((7 * smoothed + sample_ms) / 8);
+            }
+            (Some(smoothed), None) => {
+                self.probe_stats.smoothed_rtt_ms = Some((7 * smoothed + sample_ms) / 8);
+            }
         }
     }
 
@@ -426,7 +496,10 @@ impl ConsentFreshness {
             let mut transaction = [0u8; PATH_PROBE_TRANSACTION_LEN];
             rng.fill(&mut transaction);
             if !self.used_transactions.contains(&transaction)
-                && !self.outstanding.contains(&transaction)
+                && !self
+                    .outstanding
+                    .iter()
+                    .any(|challenge| challenge.transaction == transaction)
             {
                 self.used_transactions.push_back(transaction);
                 while self.used_transactions.len() > 64 {
@@ -553,6 +626,34 @@ mod tests {
         assert_eq!(c.consent_expires_at_ms(), 36_000);
         assert!(c.on_probe(&response, local, remote, 6_001).is_empty());
         assert_eq!(c.consent_expires_at_ms(), 36_000);
+    }
+
+    #[test]
+    fn valid_response_records_probe_scoped_rtt_without_exposing_transactions() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        assert!(c.poll(&mut rng, 0).is_empty());
+        let actions = c.poll(&mut rng, 5_000);
+        let ConsentAction::SendProbe { transaction, .. } = actions[0] else {
+            panic!("scheduled freshness challenge")
+        };
+        let exact_id = *c.exact_id();
+        let (local, remote) = c.endpoints();
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: exact_id,
+        };
+
+        assert!(c.on_probe(&response, local, remote, 5_120).is_empty());
+        let stats = c.probe_stats();
+        assert_eq!(stats.challenges_sent, 1);
+        assert_eq!(stats.responses_received, 1);
+        assert_eq!(stats.retired_unanswered, 0);
+        assert_eq!(stats.last_rtt_ms, Some(120));
+        assert_eq!(stats.smoothed_rtt_ms, Some(120));
+        assert_eq!(stats.rttvar_ms, Some(60));
+        assert_eq!(c.inspection(5_120).outstanding_challenges, 0);
     }
 
     #[test]
