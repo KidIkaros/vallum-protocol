@@ -53,8 +53,9 @@ pub use phrase::{
     word_at, ReachPhrase, SlotCredentials, EPOCH_WINDOW_SECS, MAX_CHANNEL, MIN_CHANNEL, WORDLIST,
 };
 pub use probe::{
-    candidate_pair_id, decode_path_probe, encode_path_probe, exact_path_id, verify_path_probe,
-    PathProbe, PathProbeKind, PATH_PROBE_LEN, PATH_PROBE_TRANSACTION_LEN,
+    candidate_pair_id, decode_path_probe, encode_path_probe, encode_path_probe_with_id,
+    exact_path_id, verify_path_probe, PathProbe, PathProbeKind, PATH_PROBE_LEN,
+    PATH_PROBE_TRANSACTION_LEN,
 };
 
 /// Structured error surfaced by sans-IO Reach operations.

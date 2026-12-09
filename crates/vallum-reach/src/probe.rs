@@ -124,6 +124,31 @@ pub fn exact_path_id(
     Ok(out)
 }
 
+/// Encode a `VRP2` probe with an already computed domain-separated path identifier.
+///
+/// Initial candidate validation should normally use [`encode_path_probe`],
+/// which derives the candidate-pair identifier. This lower-level constructor is
+/// for post-selection exact-path freshness/migration probes whose identifier
+/// was derived with [`exact_path_id`]. Callers must never mix those identifier
+/// domains.
+pub fn encode_path_probe_with_id(
+    suite: &dyn CryptoSuite,
+    path_key: &[u8; 32],
+    sender_role: ReachRole,
+    kind: PathProbeKind,
+    transaction: &[u8; PATH_PROBE_TRANSACTION_LEN],
+    pair_id: &[u8; PAIR_ID_LEN],
+) -> Result<[u8; PATH_PROBE_LEN], ReachError> {
+    let tag = probe_tag(suite, path_key, sender_role, kind, transaction, pair_id)?;
+    let mut out = [0u8; PATH_PROBE_LEN];
+    out[..4].copy_from_slice(PROBE_MAGIC);
+    out[4] = kind.tag();
+    out[TRANSACTION_OFF..PAIR_ID_OFF].copy_from_slice(transaction);
+    out[PAIR_ID_OFF..TAG_OFF].copy_from_slice(pair_id);
+    out[TAG_OFF..PATH_PROBE_LEN].copy_from_slice(&tag);
+    Ok(out)
+}
+
 /// Encode a `VRP2` probe authenticated under the Reach path key.
 ///
 /// `sender_role` is the exchange role of the peer emitting this datagram. The
@@ -138,14 +163,7 @@ pub fn encode_path_probe(
     pair: &CandidatePair,
 ) -> Result<[u8; PATH_PROBE_LEN], ReachError> {
     let pair_id = candidate_pair_id(suite, pair)?;
-    let tag = probe_tag(suite, path_key, sender_role, kind, transaction, &pair_id)?;
-    let mut out = [0u8; PATH_PROBE_LEN];
-    out[..4].copy_from_slice(PROBE_MAGIC);
-    out[4] = kind.tag();
-    out[TRANSACTION_OFF..PAIR_ID_OFF].copy_from_slice(transaction);
-    out[PAIR_ID_OFF..TAG_OFF].copy_from_slice(&pair_id);
-    out[TAG_OFF..PATH_PROBE_LEN].copy_from_slice(&tag);
-    Ok(out)
+    encode_path_probe_with_id(suite, path_key, sender_role, kind, transaction, &pair_id)
 }
 
 /// Decode and authenticate a `VRP2` probe.
@@ -254,4 +272,34 @@ fn ct_eq32(expected: &[u8; TAG_LEN], got: &[u8]) -> bool {
         diff |= a ^ b;
     }
     diff == 0
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use vallum_crypto_sdk::Suite;
+
+    use super::*;
+
+    #[test]
+    fn exact_path_identifier_probe_round_trips_in_separate_domain() {
+        let suite = Suite::PostLatticeDual;
+        let key = [9u8; 32];
+        let local = "192.0.2.1:4000".parse().expect("local");
+        let remote = "192.0.2.2:4000".parse().expect("remote");
+        let id = exact_path_id(&suite, 0, local, remote, ReachRole::Offerer).expect("id");
+        let tx = [7u8; PATH_PROBE_TRANSACTION_LEN];
+        let bytes = encode_path_probe_with_id(
+            &suite,
+            &key,
+            ReachRole::Joiner,
+            PathProbeKind::Challenge,
+            &tx,
+            &id,
+        )
+        .expect("encode");
+        let decoded = decode_path_probe(&suite, &key, ReachRole::Joiner, &bytes).expect("decode");
+        assert_eq!(decoded.transaction, tx);
+        assert_eq!(decoded.pair_id, id);
+    }
 }
