@@ -74,6 +74,25 @@ pub enum ConsentStatus {
     Expired,
 }
 
+/// By-value inspection snapshot for one consent-freshness context.
+///
+/// The snapshot is diagnostic state only: it contains no transaction
+/// identifiers and does not mutate or drive the underlying state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ConsentInspection {
+    /// Consent state evaluated at the caller-supplied inspection time.
+    pub status: ConsentStatus,
+    /// Time at which the latest consent state expires.
+    pub expires_at_ms: u64,
+    /// Number of unanswered freshness challenges currently retained.
+    pub outstanding_challenges: usize,
+    /// Next scheduled freshness challenge time, if one is scheduled.
+    pub next_challenge_ms: Option<u64>,
+    /// Whether ordinary application data is currently marked active.
+    pub data_active: bool,
+}
+
 /// Action emitted by the consent-freshness state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -253,6 +272,27 @@ impl ConsentFreshness {
     /// Time at which the latest consent state expires.
     pub fn consent_expires_at_ms(&self) -> u64 {
         self.consent_expires_at_ms
+    }
+
+    /// Inspect the current consent state at `now_ms` without driving it.
+    ///
+    /// Expiry is time-derived: once the deadline has passed, the snapshot
+    /// reports no outstanding or scheduled challenges even before `poll`
+    /// discards that internal state and emits the expiry action.
+    pub fn inspection(&self, now_ms: u64) -> ConsentInspection {
+        let status = self.status(now_ms);
+        let expired = status == ConsentStatus::Expired;
+        ConsentInspection {
+            status,
+            expires_at_ms: self.consent_expires_at_ms,
+            outstanding_challenges: if expired { 0 } else { self.outstanding.len() },
+            next_challenge_ms: if expired {
+                None
+            } else {
+                self.next_challenge_ms
+            },
+            data_active: self.data_active,
+        }
     }
 
     /// Exact local and remote sockets in local perspective.
@@ -606,5 +646,47 @@ mod tests {
         assert!(c.poll(&mut rng, 0).is_empty());
         assert_eq!(c.next_wake_ms(), Some(30_000));
         assert!(c.poll(&mut rng, 10_000).is_empty());
+    }
+
+    #[test]
+    fn inspection_reports_time_state_and_outstanding_challenges_without_driving() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        let initial = c.inspection(0);
+        assert_eq!(initial.status, ConsentStatus::Active);
+        assert_eq!(initial.expires_at_ms, 30_000);
+        assert_eq!(initial.outstanding_challenges, 0);
+        assert_eq!(initial.next_challenge_ms, None);
+        assert!(initial.data_active);
+
+        assert!(c.poll(&mut rng, 0).is_empty());
+        let sent = c.poll(&mut rng, 5_000);
+        let ConsentAction::SendProbe { transaction, .. } = sent[0] else {
+            panic!("freshness action must be a probe")
+        };
+        let pending = c.inspection(5_000);
+        assert_eq!(pending.outstanding_challenges, 1);
+        assert_eq!(pending.next_challenge_ms, Some(10_000));
+        assert_eq!(pending.expires_at_ms, 30_000);
+
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: *c.exact_id(),
+        };
+        let (local, remote) = c.endpoints();
+        assert!(c.on_probe(&response, local, remote, 6_000).is_empty());
+        let renewed = c.inspection(6_000);
+        assert_eq!(renewed.status, ConsentStatus::Active);
+        assert_eq!(renewed.expires_at_ms, 36_000);
+        assert_eq!(renewed.outstanding_challenges, 0);
+
+        let second = c.poll(&mut rng, 10_000);
+        assert_eq!(second.len(), 1);
+        assert_eq!(c.inspection(10_000).outstanding_challenges, 1);
+        let expired = c.inspection(36_000);
+        assert_eq!(expired.status, ConsentStatus::Expired);
+        assert_eq!(expired.outstanding_challenges, 0);
+        assert_eq!(expired.next_challenge_ms, None);
     }
 }

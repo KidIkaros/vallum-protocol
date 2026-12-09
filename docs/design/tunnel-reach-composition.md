@@ -54,6 +54,24 @@ UDP socket/tuple namespace as tunnel traffic. `ConsentExpired` must stop
 ordinary outbound traffic on that exact path pending fresh validation; NAT
 keepalive policy is separate and does not renew consent.
 
+## Status inspection
+
+`SelectedPathDriver::status(now_ms)` is the pull-based inspection surface for
+this composition. It reports committed endpoints/epoch, consent freshness and
+refresh scheduling, migration phase and deadlines, validation-budget
+consumption, retained migration failure history, and the next internal wake
+deadline. It is read-only diagnostic state: hosts must not treat a status read
+as validation evidence, must not use it to synthesize `EndpointValidated`, and
+must not expect it to advance timers. Transition handling still belongs to
+`SelectedPathAction` processing.
+
+The status object deliberately has no byte/RTT/loss counters. The Reach driver
+observes only its probe control channel, whereas ordinary tunnel payloads are
+observed by the tunnel/host data plane. Probe-only counters would therefore be
+misleading path-quality metrics. If path-quality telemetry is added later, its
+measurement ownership and reset semantics across migration epochs need a
+separate design.
+
 ## Security invariants
 
 - ordinary encrypted tunnel traffic does not refresh consent;
@@ -65,7 +83,9 @@ keepalive policy is separate and does not renew consent.
 - pinned tunnel endpoints must not be overridden by validation composition;
 - probe sends must use exact tuple metadata, not merely a wildcard socket;
 - migration validation uses the exact local tuple on which trigger traffic
-  arrived, never an assumed interface.
+  arrived, never an assumed interface;
+- status inspection must never expose outstanding transaction identifiers or
+  become an endpoint-commit path.
 
 ## Implementation status
 

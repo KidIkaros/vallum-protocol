@@ -14,8 +14,8 @@ use std::sync::Arc;
 use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
 
 use crate::consent_driver::{ConsentDriverAction, ConsentProbeDriver};
-use crate::freshness::{ConsentConfig, ConsentFreshness, ConsentStatus};
-use crate::migration::{MigrationConfig, MigrationValidator};
+use crate::freshness::{ConsentConfig, ConsentFreshness, ConsentInspection, ConsentStatus};
+use crate::migration::{MigrationConfig, MigrationInspection, MigrationValidator};
 use crate::migration_driver::{MigrationDriverAction, MigrationProbeDriver};
 use crate::path::ReachRole;
 use crate::probe::{PathProbeKind, PATH_PROBE_LEN, PATH_PROBE_TRANSACTION_LEN};
@@ -28,6 +28,30 @@ pub enum SelectedProbePurpose {
     Freshness,
     /// Migration validation or echo response.
     Migration,
+}
+
+/// By-value status snapshot for the selected exact path.
+///
+/// Status inspection is pull-based, read-only, and diagnostic. It does not
+/// drive timers, mutate validation state, expose transaction identifiers, or
+/// commit endpoints. Migration failure is represented as migration-scoped
+/// diagnostic history because failure of a candidate path does not invalidate
+/// the currently committed path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SelectedPathStatus {
+    /// Current committed path epoch.
+    pub active_epoch: u64,
+    /// Exact local socket of the committed path in local perspective.
+    pub active_local: SocketAddr,
+    /// Exact remote socket of the committed path in local perspective.
+    pub active_remote: SocketAddr,
+    /// Consent freshness state evaluated at the caller-supplied time.
+    pub consent: ConsentInspection,
+    /// Migration-validation state and retained failure history.
+    pub migration: MigrationInspection,
+    /// Next internal wake deadline for host event-loop integration.
+    pub next_wake_ms: Option<u64>,
 }
 
 /// Action emitted by the composed selected-path driver.
@@ -168,6 +192,27 @@ impl<'a> SelectedPathDriver<'a> {
     /// Current committed path epoch.
     pub fn active_epoch(&self) -> u64 {
         self.migration.validator().active_epoch()
+    }
+
+    /// Inspect selected-path state at `now_ms` without driving it.
+    ///
+    /// The returned value is a snapshot of orthogonal consent and migration
+    /// state. Time-derived expiry is evaluated at `now_ms` even when the
+    /// corresponding transition action has not yet been polled. It intentionally
+    /// contains no probe transaction identifiers or path key material.
+    /// Traffic/RTT/loss statistics are outside this API:
+    /// this driver sees probe traffic only, and protocol probes must not be
+    /// mistaken for data-plane path-quality measurements.
+    pub fn status(&self, now_ms: u64) -> SelectedPathStatus {
+        let (local, remote) = self.active_endpoints();
+        SelectedPathStatus {
+            active_epoch: self.active_epoch(),
+            active_local: local,
+            active_remote: remote,
+            consent: self.consent.freshness().inspection(now_ms),
+            migration: self.migration.validator().inspection(now_ms),
+            next_wake_ms: self.next_wake_ms(),
+        }
     }
 
     /// Current consent status at `now_ms`.
@@ -466,6 +511,18 @@ mod tests {
         )));
         assert_eq!(validating.active_endpoints(), (b, a_new));
         assert_eq!(validating.active_epoch(), 1);
+        let migrated = validating.status(2);
+        assert_eq!(migrated.active_epoch, 1);
+        assert_eq!(migrated.active_local, b);
+        assert_eq!(migrated.active_remote, a_new);
+        assert_eq!(migrated.consent.status, ConsentStatus::Active);
+        assert_eq!(migrated.consent.expires_at_ms, 30_002);
+        assert!(matches!(
+            migrated.migration.phase,
+            crate::migration::MigrationPhase::Idle
+        ));
+        assert_eq!(migrated.migration.validation_attempts, 1);
+        assert_eq!(migrated.migration.last_failure, None);
 
         validating.poll(&mut rng, 2).expect("schedule freshness");
         let freshness = validating.poll(&mut rng, 5_002).expect("freshness poll");
@@ -478,5 +535,92 @@ mod tests {
                 ..
             } if *identifier == expected_id
         )));
+    }
+
+    #[test]
+    fn status_snapshot_exposes_orthogonal_consent_migration_and_failure_state() {
+        let suite = Suite::PostLatticeDual;
+        let key = [43u8; 32];
+        let b = addr("192.0.2.1:4000");
+        let a = addr("192.0.2.2:4000");
+        let a_new = addr("192.0.2.2:5000");
+        let mut selected = driver(&suite, &key, ReachRole::Offerer, b, a);
+        let mut rng = TestRng(1);
+
+        let initial = selected.status(0);
+        assert_eq!(initial.active_epoch, 0);
+        assert_eq!((initial.active_local, initial.active_remote), (b, a));
+        assert_eq!(initial.consent.status, ConsentStatus::Active);
+        assert_eq!(initial.consent.expires_at_ms, 30_000);
+        assert_eq!(initial.consent.outstanding_challenges, 0);
+        assert!(initial.consent.data_active);
+        assert!(matches!(
+            initial.migration.phase,
+            crate::migration::MigrationPhase::Idle
+        ));
+        assert_eq!(initial.migration.validation_attempts, 0);
+        assert_eq!(initial.migration.last_failure, None);
+        assert!(selected
+            .poll(&mut rng, 0)
+            .expect("initial scheduling")
+            .is_empty());
+
+        let triggered = selected
+            .observe_authenticated_remote(b, a_new, 100, &mut rng, 0)
+            .expect("migration trigger");
+        assert!(triggered.iter().any(|action| matches!(
+            action,
+            SelectedPathAction::SendProbe {
+                purpose: SelectedProbePurpose::Migration,
+                ..
+            }
+        )));
+        let validating = selected.status(0);
+        assert!(matches!(
+            validating.migration.phase,
+            crate::migration::MigrationPhase::Validating {
+                epoch: 1,
+                local,
+                remote,
+                attempts_sent: 1,
+                max_attempts: 4,
+                deadline_ms: 4_000,
+                next_retransmit_ms: Some(500),
+            } if local == b && remote == a_new
+        ));
+        assert_eq!(validating.migration.validation_attempts, 1);
+        assert_eq!(validating.next_wake_ms, Some(500));
+
+        let timeout_view = selected.status(4_000);
+        assert!(matches!(
+            timeout_view.migration.phase,
+            crate::migration::MigrationPhase::Idle
+        ));
+        assert!(timeout_view.migration.last_failure.is_some());
+
+        let expired = selected.poll(&mut rng, 4_000).expect("migration expiry");
+        assert!(expired.iter().any(|action| matches!(
+            action,
+            SelectedPathAction::MigrationFailed { remote } if *remote == a_new
+        )));
+        let failed = selected.status(4_000);
+        assert_eq!(failed.active_epoch, 0);
+        assert_eq!((failed.active_local, failed.active_remote), (b, a));
+        assert!(matches!(
+            failed.migration.phase,
+            crate::migration::MigrationPhase::Idle
+        ));
+        assert_eq!(
+            failed.migration.last_failure,
+            Some(crate::migration::MigrationFailure {
+                epoch: 1,
+                local: b,
+                remote: a_new,
+                reason: crate::migration::MigrationFailureReason::ValidationTimeout,
+                attempts_sent: 1,
+                occurred_at_ms: 4_000,
+            })
+        );
+        assert_eq!(failed.consent.status, ConsentStatus::Active);
     }
 }

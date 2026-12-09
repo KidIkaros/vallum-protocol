@@ -78,6 +78,84 @@ impl MigrationConfig {
     }
 }
 
+/// Current migration-validation phase.
+///
+/// This is control-phase state only. Transaction identifiers and outstanding
+/// candidate exact-path identifiers remain internal because they are
+/// authentication-critical while validation is outstanding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MigrationPhase {
+    /// No migration validation transaction is outstanding.
+    Idle,
+    /// One migration validation transaction is outstanding.
+    Validating {
+        /// Candidate path epoch being validated.
+        epoch: u64,
+        /// Exact local socket of the candidate path in local perspective.
+        local: SocketAddr,
+        /// Exact remote socket of the candidate path in local perspective.
+        remote: SocketAddr,
+        /// Number of challenge transmissions already sent, counting the initial send.
+        attempts_sent: u8,
+        /// Maximum transmissions configured for this validation transaction.
+        max_attempts: u8,
+        /// Time at which validation expires if no valid response arrives.
+        deadline_ms: u64,
+        /// Next scheduled retransmission time, or `None` once all permitted
+        /// challenge transmissions have been sent and only expiry remains.
+        next_retransmit_ms: Option<u64>,
+    },
+}
+
+/// Why migration validation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MigrationFailureReason {
+    /// The validation transaction reached its deadline without a valid response.
+    ValidationTimeout,
+}
+
+/// The most recent migration-validation failure retained for inspection.
+///
+/// This is diagnostic history, not current path state: validation failure does
+/// not invalidate the previously active path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MigrationFailure {
+    /// Candidate path epoch whose validation failed.
+    pub epoch: u64,
+    /// Exact local socket of the failed candidate path in local perspective.
+    pub local: SocketAddr,
+    /// Exact remote socket of the failed candidate path in local perspective.
+    pub remote: SocketAddr,
+    /// Typed failure cause.
+    pub reason: MigrationFailureReason,
+    /// Number of challenge transmissions sent before failure.
+    pub attempts_sent: u8,
+    /// Time at which the failure became effective in the caller's millisecond
+    /// time base. For a timeout this is the validation deadline, even when the
+    /// host drives the state machine later than that deadline.
+    pub occurred_at_ms: u64,
+}
+
+/// By-value inspection snapshot for migration validation.
+///
+/// The snapshot exposes operational state needed by hosts without exposing
+/// outstanding transaction identifiers or other authentication-critical bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MigrationInspection {
+    /// Current validation phase.
+    pub phase: MigrationPhase,
+    /// Number of validation transactions started in this selected-path session.
+    pub validation_attempts: u8,
+    /// Maximum validation transactions configured for this selected-path session.
+    pub max_validations: u8,
+    /// Most recent validation failure retained as diagnostic history.
+    pub last_failure: Option<MigrationFailure>,
+}
+
 /// Action emitted by migration validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -150,6 +228,7 @@ pub struct MigrationValidator {
     active_exact_id: [u8; 16],
     validation_attempts: u8,
     outstanding: Option<OutstandingMigration>,
+    last_failure: Option<MigrationFailure>,
     budgets: Vec<TupleBudget>,
     answered_challenges_session: usize,
     answered_by_tuple: Vec<(SocketAddr, usize, Option<u64>)>,
@@ -197,6 +276,7 @@ impl MigrationValidator {
             active_exact_id,
             validation_attempts: 0,
             outstanding: None,
+            last_failure: None,
             budgets: Vec::new(),
             answered_challenges_session: 0,
             answered_by_tuple: Vec::new(),
@@ -229,6 +309,42 @@ impl MigrationValidator {
     /// Whether a migration validation transaction is outstanding.
     pub fn validating(&self) -> bool {
         self.outstanding.is_some()
+    }
+
+    /// Inspect migration-validation state at `now_ms` without driving it.
+    ///
+    /// A validation whose deadline has passed is reported as failed even if
+    /// the host has not called `poll` yet: expiry is a time-derived protocol
+    /// fact, while the action emitted by `poll` is only its transition
+    /// notification.
+    pub fn inspection(&self, now_ms: u64) -> MigrationInspection {
+        let mut last_failure = self.last_failure;
+        let phase = self
+            .outstanding
+            .as_ref()
+            .map_or(MigrationPhase::Idle, |outstanding| {
+                if now_ms >= outstanding.deadline_ms {
+                    last_failure = Some(self.failure_record(outstanding));
+                    return MigrationPhase::Idle;
+                }
+                let (local, remote) = self.endpoints_for(outstanding.offerer, outstanding.joiner);
+                MigrationPhase::Validating {
+                    epoch: outstanding.epoch,
+                    local,
+                    remote,
+                    attempts_sent: outstanding.attempts_sent,
+                    max_attempts: self.config.max_attempts,
+                    deadline_ms: outstanding.deadline_ms,
+                    next_retransmit_ms: (outstanding.attempts_sent < self.config.max_attempts)
+                        .then_some(outstanding.next_send_ms.min(outstanding.deadline_ms)),
+                }
+            });
+        MigrationInspection {
+            phase,
+            validation_attempts: self.validation_attempts,
+            max_validations: self.config.max_validations,
+            last_failure,
+        }
     }
 
     /// Observe authenticated ordinary traffic arriving on exact tuple
@@ -435,9 +551,23 @@ impl MigrationValidator {
             .is_some_and(|outstanding| now_ms >= outstanding.deadline_ms)
         {
             if let Some(done) = self.outstanding.take() {
-                let (_, remote) = self.endpoints_for(done.offerer, done.joiner);
+                let failure = self.failure_record(&done);
+                let remote = failure.remote;
+                self.last_failure = Some(failure);
                 out.push(MigrationAction::MigrationFailed { remote });
             }
+        }
+    }
+
+    fn failure_record(&self, done: &OutstandingMigration) -> MigrationFailure {
+        let (local, remote) = self.endpoints_for(done.offerer, done.joiner);
+        MigrationFailure {
+            epoch: done.epoch,
+            local,
+            remote,
+            reason: MigrationFailureReason::ValidationTimeout,
+            attempts_sent: done.attempts_sent,
+            occurred_at_ms: done.deadline_ms,
         }
     }
 
@@ -774,6 +904,23 @@ mod tests {
         let mut validator = validator(ReachRole::Offerer);
         let remote = addr("198.51.100.8:5000");
         let (transaction, _) = started_challenge(&mut validator, remote);
+        let inspection = validator.inspection(0);
+        assert!(matches!(
+            inspection.phase,
+            MigrationPhase::Validating {
+                epoch: 1,
+                local,
+                remote: candidate,
+                attempts_sent: 1,
+                max_attempts: 4,
+                deadline_ms: 4_000,
+                next_retransmit_ms: Some(500),
+            } if local == offerer_addr() && candidate == remote
+        ));
+        assert_eq!(inspection.validation_attempts, 1);
+        assert_eq!(inspection.max_validations, 8);
+        assert_eq!(inspection.last_failure, None);
+
         let retransmit = validator.poll(500);
         assert_eq!(retransmit.len(), 1);
         assert!(matches!(
@@ -785,6 +932,10 @@ mod tests {
             } if tx == transaction
         ));
 
+        let logical_expiry = validator.inspection(4_000);
+        assert!(matches!(logical_expiry.phase, MigrationPhase::Idle));
+        assert!(logical_expiry.last_failure.is_some());
+
         let expired = validator.poll(4_000);
         assert_eq!(expired, vec![MigrationAction::MigrationFailed { remote }]);
         assert_eq!(
@@ -792,6 +943,20 @@ mod tests {
             (offerer_addr(), joiner_addr())
         );
         assert_eq!(validator.active_epoch(), 0);
+        let inspection = validator.inspection(4_000);
+        assert!(matches!(inspection.phase, MigrationPhase::Idle));
+        assert_eq!(inspection.validation_attempts, 1);
+        assert_eq!(
+            inspection.last_failure,
+            Some(MigrationFailure {
+                epoch: 1,
+                local: offerer_addr(),
+                remote,
+                reason: MigrationFailureReason::ValidationTimeout,
+                attempts_sent: 2,
+                occurred_at_ms: 4_000,
+            })
+        );
     }
 
     #[test]

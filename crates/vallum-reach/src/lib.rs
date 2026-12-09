@@ -46,15 +46,18 @@ pub use exchange::{
     UnconfirmedReachOutcome, MAX_PUBLIC_LINE, MAX_REACH_MSG,
 };
 pub use freshness::{
-    ConsentAction, ConsentConfig, ConsentFreshness, ConsentStatus, CONSENT_EXPIRY_MS,
-    MAX_CONSENT_REFRESH_MS, MIN_CONSENT_REFRESH_MS,
+    ConsentAction, ConsentConfig, ConsentFreshness, ConsentInspection, ConsentStatus,
+    CONSENT_EXPIRY_MS, MAX_CONSENT_REFRESH_MS, MIN_CONSENT_REFRESH_MS,
 };
 pub use mailbox::{
     decode_mailbox_request, decode_mailbox_response, encode_mailbox_request,
     encode_mailbox_response, MailboxPutOutcome, MailboxRequest, MailboxResponse, MailboxStore,
     MAX_MAILBOX_PACKET, MAX_MAILBOX_PAYLOAD,
 };
-pub use migration::{MigrationAction, MigrationConfig, MigrationValidator};
+pub use migration::{
+    MigrationAction, MigrationConfig, MigrationFailure, MigrationFailureReason,
+    MigrationInspection, MigrationPhase, MigrationValidator,
+};
 pub use migration_driver::{MigrationDriverAction, MigrationProbeDriver};
 pub use path::{
     ordered_candidate_pairs, CandidatePair, CandidateProvenance, LocalReachCandidate,
@@ -70,7 +73,8 @@ pub use probe::{
     PATH_PROBE_TRANSACTION_LEN,
 };
 pub use selected::{
-    SelectedPathAction, SelectedPathConfig, SelectedPathDriver, SelectedProbePurpose,
+    SelectedPathAction, SelectedPathConfig, SelectedPathDriver, SelectedPathStatus,
+    SelectedProbePurpose,
 };
 
 /// Structured error surfaced by sans-IO Reach operations.
