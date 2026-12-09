@@ -42,4 +42,10 @@ echo "==> runnable examples"
 cargo run --example handshake_channel -p vallum-protocol
 cargo run --example in_memory_tunnel -p vallum-protocol
 
+echo "==> vallum-demo loopback end-to-end smoke test"
+# Real UDP sockets on the host's primary interface: pairing through a real
+# rendezvous mailbox, direct-path validation, tunnel transport, and the
+# validated-roaming showcase. `timeout` bounds regression hangs.
+timeout 180 cargo run -p vallum-demo -- loopback --bench-ms 120000 --rebind-ms 1500
+
 echo "PASS: vallum-protocol verification green"
