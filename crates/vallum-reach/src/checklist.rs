@@ -269,6 +269,46 @@ impl PathChecklist {
         self.pairs.get(pair)
     }
 
+    /// Borrow the checklist identifier for one candidate pair.
+    pub fn pair_id(&self, pair: usize) -> Option<&[u8; 16]> {
+        self.pair_ids.get(pair)
+    }
+
+    /// Exact local base and remote candidate endpoint for one pair.
+    pub fn pair_endpoints(&self, pair: usize) -> Option<(SocketAddr, SocketAddr)> {
+        if pair >= self.pairs.len() {
+            return None;
+        }
+        Some((self.local_bases[pair], self.remote_addr(pair)))
+    }
+
+    /// Exchange/checklist role of the local peer.
+    pub fn role(&self) -> ReachRole {
+        self.role
+    }
+
+    /// Number of locally initiated transactions currently outstanding.
+    pub fn outstanding_len(&self) -> usize {
+        self.outstanding.len()
+    }
+
+    /// Configured maximum number of simultaneous outstanding transactions.
+    pub fn max_outstanding(&self) -> usize {
+        self.config.max_outstanding
+    }
+
+    /// Highest-priority pair with a deferred triggered reciprocal check.
+    pub fn next_triggered_pair(&self) -> Option<usize> {
+        if self.nominated.is_some() {
+            return None;
+        }
+        (0..self.pairs.len()).find(|&pair| {
+            self.triggered_pending[pair]
+                && self.states[pair] != PairState::Failed
+                && !self.outstanding.iter().any(|item| item.pair == pair)
+        })
+    }
+
     /// Highest-priority pair that has not yet been checked.
     pub fn next_waiting_pair(&self) -> Option<usize> {
         if self.nominated.is_some() {
@@ -388,6 +428,7 @@ impl PathChecklist {
                     self.outstanding.remove(pos);
                     self.states[pair] = PairState::Failed;
                     self.valid[pair] = false;
+                    self.triggered_pending[pair] = false;
                     if self.nomination_pending_controlled == Some(pair) {
                         self.nomination_pending_controlled = None;
                     }
@@ -508,13 +549,17 @@ impl PathChecklist {
                 self.states[pair] = PairState::Failed;
                 self.valid[pair] = false;
             }
+            if self.states[pair] == PairState::Failed {
+                self.triggered_pending[pair] = false;
+            }
             if self.nomination_pending_controlled == Some(pair) {
                 self.nomination_pending_controlled = None;
             }
         }
     }
 
-    fn next_wake_ms(&self) -> Option<u64> {
+    /// Next time at which `poll` should be called, if any transaction is outstanding.
+    pub fn next_wake_ms(&self) -> Option<u64> {
         let mut wake = None;
         let pace_ready = self.last_probe_send_ms.map_or(0, |last| {
             last.saturating_add(self.config.min_probe_interval_ms)
@@ -815,14 +860,14 @@ mod tests {
             &trigger_response,
             addr("192.0.2.2:4000"),
             addr("192.0.2.1:4000"),
-            0,
+            1,
         );
         assert_eq!(c.nominated(), Some(0));
         let duplicate = c.on_probe(
             &nomination,
             addr("192.0.2.2:4000"),
             addr("192.0.2.1:4000"),
-            0,
+            1,
         );
         assert_eq!(duplicate.len(), 1);
         assert!(matches!(

@@ -231,7 +231,8 @@ Implementation of this ADR is not complete until the protocol has deterministic 
 - exact-tuple initial challenge/response success and failure;
 - redundant base/remote pair pruning, retransmission backoff, probe pacing, transaction expiry, outstanding-check caps, and bounded nomination retry;
 - wrong transaction, wrong pair, wrong role, replay, tamper, and expired transaction handling;
-- triggered reciprocal checks;
+- triggered reciprocal checks, including deferred triggered checks when outstanding-transaction capacity is exhausted;
+- canonical checklist/wire identifier integration, authenticated datagram encode/decode, and exact send tuples in the sans-IO probe driver;
 - nomination success, retransmission, double-nomination rejection, and nomination-before-payload enforcement;
 - migration validation success/failure, old-path retention, port-only rebinding state retention, IP-change state reset, and pinned-peer rejection;
 - anti-amplification byte accounting and probe-trigger rate limiting;
