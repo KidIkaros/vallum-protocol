@@ -144,6 +144,47 @@ impl ConsentFreshness {
         )
     }
 
+    /// Construct consent state from a selected path in local/remote perspective.
+    ///
+    /// This helper performs the required exchange-role endpoint ordering,
+    /// preventing the two peers from accidentally deriving different exact-path
+    /// identifiers from their opposite local/remote views.
+    pub fn for_selected(
+        suite: &dyn CryptoSuite,
+        epoch: u64,
+        local_role: ReachRole,
+        local: SocketAddr,
+        remote: SocketAddr,
+        now_ms: u64,
+    ) -> Result<Self, ReachError> {
+        Self::for_selected_with_config(
+            suite,
+            epoch,
+            local_role,
+            local,
+            remote,
+            now_ms,
+            ConsentConfig::default(),
+        )
+    }
+
+    /// Construct consent state from a selected path with explicit timing policy.
+    pub fn for_selected_with_config(
+        suite: &dyn CryptoSuite,
+        epoch: u64,
+        local_role: ReachRole,
+        local: SocketAddr,
+        remote: SocketAddr,
+        now_ms: u64,
+        config: ConsentConfig,
+    ) -> Result<Self, ReachError> {
+        let (offerer, joiner) = match local_role {
+            ReachRole::Offerer => (local, remote),
+            ReachRole::Joiner => (remote, local),
+        };
+        Self::with_config(suite, epoch, local_role, offerer, joiner, now_ms, config)
+    }
+
     /// Construct consent state with explicit timing policy.
     pub fn with_config(
         suite: &dyn CryptoSuite,
@@ -171,6 +212,11 @@ impl ConsentFreshness {
             expired: false,
             expiry_announced: false,
         })
+    }
+
+    /// Exchange role of the local peer.
+    pub fn role(&self) -> ReachRole {
+        self.local_role
     }
 
     /// Domain-separated exact-path identifier used by this freshness context.
@@ -225,7 +271,12 @@ impl ConsentFreshness {
     ) -> Vec<ConsentAction> {
         self.last_now_ms = now_ms;
         self.expire(now_ms);
-        if self.expired || probe.pair_id != self.exact_id {
+        if self.expired {
+            let mut out = Vec::new();
+            self.emit_expired(&mut out);
+            return out;
+        }
+        if probe.pair_id != self.exact_id {
             return vec![];
         }
         let (expected_local, expected_remote) = self.endpoints();

@@ -5,7 +5,7 @@
 //! Pure sans-IO zero-trust peer discovery, 3-word pairing, capability
 //! compilation, self-certifying DNS fingerprint verification, and blind
 //! rendezvous mailbox codecs plus typed direct-path candidate ordering and a
-//! sans-IO ICE-lite candidate checklist, wire-facing probe driver, and exact-path consent freshness.
+//! sans-IO ICE-lite candidate checklist, wire-facing probe driver, and wire-facing exact-path consent freshness.
 //!
 //! This crate depends solely on [`vallum_crypto`] and contains no OS network
 //! I/O and `#![forbid(unsafe_code)]`.
@@ -19,6 +19,7 @@ use vallum_crypto::{AeadError, KdfError, KemError, PakeError};
 
 pub mod capability;
 pub mod checklist;
+pub mod consent_driver;
 pub mod dns;
 pub mod driver;
 pub mod exchange;
@@ -32,6 +33,7 @@ pub use capability::{compile_allowed_ips, ReachCapability, MAX_SERVICE_PORTS};
 pub use checklist::{
     ChecklistConfig, PairState, PathAction, PathChecklist, PathChecklistStatus, PathPoll,
 };
+pub use consent_driver::{ConsentDriverAction, ConsentProbeDriver};
 pub use dns::{
     format_dns_txt, parse_dns_txt, public_line_fingerprint, verify_public_line, DnsReachRecord,
 };
