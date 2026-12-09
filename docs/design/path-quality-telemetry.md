@@ -120,7 +120,7 @@ The original `PeerStats.window_sent/window_received` fields were peer-scoped in 
 `PeerStats.inbound_counter_gap_loss_estimate` now implements the fourth measurement class in this object. The public type and field names carry the `inbound`, `counter-gap`, and `estimate` labels deliberately. It reports:
 
 - `authenticated_received`: distinct authenticated data datagrams counted inside the measurement baseline;
-- `unresolved_reordering_gaps`: skipped counter positions that may still open, so they are not loss evidence yet;
+- `unresolved_counter_gaps`: skipped counter positions that may still open, so they are not loss evidence yet;
 - `aged_out_gaps`: skipped positions that can no longer open because the replay window advanced past them or their epoch stopped being accepted;
 - `estimated_loss_ppm`: `aged_out / (aged_out + authenticated_received)` in parts per million. Unresolved positions are excluded until they either arrive or age out.
 

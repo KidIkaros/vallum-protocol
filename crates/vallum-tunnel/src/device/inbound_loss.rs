@@ -11,8 +11,6 @@
 
 use std::collections::BTreeSet;
 
-use vallum_core::REPLAY_WINDOW;
-
 /// A receiver-side inbound counter-gap loss estimate for the current path.
 ///
 /// This is **not** exact loss and not sender-visible loss. It is inferred only
@@ -35,7 +33,7 @@ pub struct InboundCounterGapLossEstimate {
     ///
     /// These are evidence of either reordering or loss and are deliberately
     /// excluded from the loss-ratio numerator and denominator.
-    pub unresolved_reordering_gaps: u64,
+    pub unresolved_counter_gaps: u64,
     /// Skipped counter positions that can no longer open because the replay
     /// window advanced past them or their epoch stopped being accepted.
     pub aged_out_gaps: u64,
@@ -86,15 +84,7 @@ impl EpochCounterGaps {
         }
     }
 
-    /// The smallest counter that can still be accepted after `highest` has been
-    /// seen. The replay filter rejects `counter` once
-    /// `counter + REPLAY_WINDOW <= highest + 1`; rearranged without overflow,
-    /// the first still-acceptable position is `highest - (REPLAY_WINDOW - 2)`.
-    fn unresolved_floor(highest: u64) -> u64 {
-        highest.saturating_sub(REPLAY_WINDOW.saturating_sub(2))
-    }
-
-    fn observe(&mut self, counter: u64) {
+    fn observe(&mut self, counter: u64, floor: u64) {
         if self.base.is_none() {
             self.base = Some(counter);
         }
@@ -103,12 +93,11 @@ impl EpochCounterGaps {
         let Some(highest) = self.highest else {
             self.highest = Some(counter);
             self.received = self.received.saturating_add(1);
-            self.insert_gap_range(base, counter, Self::unresolved_floor(counter));
+            self.insert_gap_range(base, counter, floor);
             return;
         };
 
         if counter > highest {
-            let floor = Self::unresolved_floor(counter);
             self.expire_before(floor);
             let start = highest.saturating_add(1).max(base);
             self.insert_gap_range(start, counter, floor);
@@ -210,7 +199,13 @@ impl InboundCounterGapEstimator {
     ///
     /// `retained_previous` comes from the session's index-based demultiplexing,
     /// not from the untrusted outer counter alone.
-    pub(super) fn observe(&mut self, epoch: u64, counter: u64, retained_previous: bool) {
+    pub(super) fn observe(
+        &mut self,
+        epoch: u64,
+        counter: u64,
+        oldest_acceptable_counter: u64,
+        retained_previous: bool,
+    ) {
         if retained_previous {
             if self
                 .previous
@@ -223,7 +218,7 @@ impl InboundCounterGapEstimator {
                 self.previous = Some(EpochCounterGaps::from_first_observation(epoch));
             }
             if let Some(previous) = self.previous.as_mut() {
-                previous.observe(counter);
+                previous.observe(counter, oldest_acceptable_counter);
             }
             return;
         }
@@ -242,7 +237,7 @@ impl InboundCounterGapEstimator {
             self.advance_epoch(epoch);
         }
         if let Some(current) = self.current.as_mut() {
-            current.observe(counter);
+            current.observe(counter, oldest_acceptable_counter);
         }
     }
 
@@ -258,7 +253,7 @@ impl InboundCounterGapEstimator {
         }
         InboundCounterGapLossEstimate {
             authenticated_received: received,
-            unresolved_reordering_gaps: unresolved,
+            unresolved_counter_gaps: unresolved,
             aged_out_gaps: aged_out,
             estimated_loss_ppm: loss_ppm(aged_out, received),
         }
@@ -298,13 +293,33 @@ fn loss_ppm(aged_out: u64, received: u64) -> Option<u32> {
 mod tests {
     use super::*;
 
+    /// Most test counters are far inside the window, where zero is the floor.
+    fn observe(
+        estimator: &mut InboundCounterGapEstimator,
+        epoch: u64,
+        counter: u64,
+        retained_previous: bool,
+    ) {
+        observe_with_floor(estimator, epoch, counter, 0, retained_previous);
+    }
+
+    fn observe_with_floor(
+        estimator: &mut InboundCounterGapEstimator,
+        epoch: u64,
+        counter: u64,
+        floor: u64,
+        retained_previous: bool,
+    ) {
+        estimator.observe(epoch, counter, floor, retained_previous);
+    }
+
     fn observe_many(
         estimator: &mut InboundCounterGapEstimator,
         epoch: u64,
         counters: impl IntoIterator<Item = u64>,
     ) {
         for counter in counters {
-            estimator.observe(epoch, counter, false);
+            observe(estimator, epoch, counter, false);
         }
     }
 
@@ -316,7 +331,7 @@ mod tests {
 
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 10);
-        assert_eq!(estimate.unresolved_reordering_gaps, 0);
+        assert_eq!(estimate.unresolved_counter_gaps, 0);
         assert_eq!(estimate.aged_out_gaps, 0);
         assert_eq!(estimate.estimated_loss_ppm, Some(0));
     }
@@ -325,14 +340,14 @@ mod tests {
     fn reordering_is_not_loss_when_the_gap_fills() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 2, false);
-        assert_eq!(estimator.estimate().unresolved_reordering_gaps, 2);
+        observe(&mut estimator, 0, 2, false);
+        assert_eq!(estimator.estimate().unresolved_counter_gaps, 2);
 
-        estimator.observe(0, 1, false);
-        estimator.observe(0, 0, false);
+        observe(&mut estimator, 0, 1, false);
+        observe(&mut estimator, 0, 0, false);
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 3);
-        assert_eq!(estimate.unresolved_reordering_gaps, 0);
+        assert_eq!(estimate.unresolved_counter_gaps, 0);
         assert_eq!(estimate.aged_out_gaps, 0);
     }
 
@@ -340,21 +355,21 @@ mod tests {
     fn a_gap_ages_out_only_after_the_replay_horizon_passes_it() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 1, false);
-        assert_eq!(estimator.estimate().unresolved_reordering_gaps, 1);
+        observe(&mut estimator, 0, 1, false);
+        assert_eq!(estimator.estimate().unresolved_counter_gaps, 1);
         assert_eq!(estimator.estimate().aged_out_gaps, 0);
 
         // Counter zero becomes unacceptable exactly when highest reaches 255:
         // `0 + REPLAY_WINDOW <= 255 + 1`. Before that it is reordering evidence.
         observe_many(&mut estimator, 0, 2..254);
-        assert_eq!(estimator.estimate().unresolved_reordering_gaps, 1);
+        assert_eq!(estimator.estimate().unresolved_counter_gaps, 1);
         assert_eq!(estimator.estimate().aged_out_gaps, 0);
-        estimator.observe(0, 254, false);
-        assert_eq!(estimator.estimate().unresolved_reordering_gaps, 1);
-        estimator.observe(0, 255, false);
+        observe(&mut estimator, 0, 254, false);
+        assert_eq!(estimator.estimate().unresolved_counter_gaps, 1);
+        observe_with_floor(&mut estimator, 0, 255, 1, false);
 
         let estimate = estimator.estimate();
-        assert_eq!(estimate.unresolved_reordering_gaps, 0);
+        assert_eq!(estimate.unresolved_counter_gaps, 0);
         assert_eq!(estimate.aged_out_gaps, 1);
         assert_eq!(estimate.authenticated_received, 255);
         assert_eq!(estimate.estimated_loss_ppm, Some(3_906));
@@ -364,13 +379,13 @@ mod tests {
     fn a_rekey_starts_a_new_counter_stream_without_erasing_the_retained_one() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 2, false);
+        observe(&mut estimator, 0, 2, false);
         estimator.advance_epoch(1);
-        estimator.observe(1, 0, false);
+        observe(&mut estimator, 1, 0, false);
 
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 2);
-        assert_eq!(estimate.unresolved_reordering_gaps, 2);
+        assert_eq!(estimate.unresolved_counter_gaps, 2);
         assert_eq!(estimate.aged_out_gaps, 0);
     }
 
@@ -378,14 +393,14 @@ mod tests {
     fn a_retained_epoch_straggler_fills_its_own_counter_gap() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 2, false);
+        observe(&mut estimator, 0, 2, false);
         estimator.advance_epoch(1);
-        estimator.observe(1, 0, false);
-        estimator.observe(0, 1, true);
+        observe(&mut estimator, 1, 0, false);
+        observe(&mut estimator, 0, 1, true);
 
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 3);
-        assert_eq!(estimate.unresolved_reordering_gaps, 1);
+        assert_eq!(estimate.unresolved_counter_gaps, 1);
         assert_eq!(estimate.aged_out_gaps, 0);
     }
 
@@ -393,14 +408,14 @@ mod tests {
     fn retiring_the_previous_epoch_ages_out_what_can_no_longer_open() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 2, false);
+        observe(&mut estimator, 0, 2, false);
         estimator.advance_epoch(1);
-        estimator.observe(0, 1, true);
+        observe(&mut estimator, 0, 1, true);
         estimator.expire_previous();
 
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 2);
-        assert_eq!(estimate.unresolved_reordering_gaps, 0);
+        assert_eq!(estimate.unresolved_counter_gaps, 0);
         assert_eq!(estimate.aged_out_gaps, 1);
     }
 
@@ -408,31 +423,31 @@ mod tests {
     fn migration_reset_does_not_invent_gaps_before_the_new_baseline() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 2, false);
+        observe(&mut estimator, 0, 2, false);
         estimator.reset();
 
-        estimator.observe(0, 100, false);
+        observe(&mut estimator, 0, 100, false);
         let reset = estimator.estimate();
         assert_eq!(reset.authenticated_received, 1);
-        assert_eq!(reset.unresolved_reordering_gaps, 0);
+        assert_eq!(reset.unresolved_counter_gaps, 0);
         assert_eq!(reset.aged_out_gaps, 0);
 
-        estimator.observe(0, 103, false);
+        observe(&mut estimator, 0, 103, false);
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 2);
-        assert_eq!(estimate.unresolved_reordering_gaps, 2);
+        assert_eq!(estimate.unresolved_counter_gaps, 2);
     }
 
     #[test]
     fn session_teardown_preserves_same_path_counts_but_closes_open_gaps() {
         let mut estimator = InboundCounterGapEstimator::default();
         estimator.start_session(0);
-        estimator.observe(0, 2, false);
+        observe(&mut estimator, 0, 2, false);
         estimator.end_session();
 
         let estimate = estimator.estimate();
         assert_eq!(estimate.authenticated_received, 1);
-        assert_eq!(estimate.unresolved_reordering_gaps, 0);
+        assert_eq!(estimate.unresolved_counter_gaps, 0);
         assert_eq!(estimate.aged_out_gaps, 2);
     }
 }

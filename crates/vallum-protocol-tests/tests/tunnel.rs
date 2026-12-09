@@ -712,7 +712,7 @@ fn inbound_counter_gap_estimate_treats_reordering_as_reordering() {
 
     let estimate = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
     assert_eq!(estimate.authenticated_received, 4);
-    assert_eq!(estimate.unresolved_reordering_gaps, 0);
+    assert_eq!(estimate.unresolved_counter_gaps, 0);
     assert_eq!(estimate.aged_out_gaps, 0);
     assert_eq!(estimate.estimated_loss_ppm, Some(0));
     assert_eq!(
@@ -748,7 +748,7 @@ fn port_only_candidate_traffic_counts_in_the_retained_inbound_estimate_domain() 
         .expect("peer stats")
         .inbound_counter_gap_loss_estimate;
     assert_eq!(estimate.authenticated_received, 2);
-    assert_eq!(estimate.unresolved_reordering_gaps, 0);
+    assert_eq!(estimate.unresolved_counter_gaps, 0);
     assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
 }
 
@@ -2236,7 +2236,7 @@ fn inbound_counter_gap_estimate_tracks_retained_epoch_stragglers_across_rekey() 
     net.outbound(0, ipv4(A_IP, B_IP, b"gap witness"));
     net.settle();
     let before_rekey = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
-    assert_eq!(before_rekey.unresolved_reordering_gaps, 1);
+    assert_eq!(before_rekey.unresolved_counter_gaps, 1);
     assert_eq!(before_rekey.aged_out_gaps, 0);
 
     // Rekey both ends. The new epoch restarts its data counter at zero, while
@@ -2246,7 +2246,7 @@ fn inbound_counter_gap_estimate_tracks_retained_epoch_stragglers_across_rekey() 
     let b_peer = net.hosts[1].peer_id();
     assert_eq!(net.hosts[1].device.epoch(b_peer), Some(1));
     let before_straggler = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
-    assert_eq!(before_straggler.unresolved_reordering_gaps, 1);
+    assert_eq!(before_straggler.unresolved_counter_gaps, 1);
 
     // A packet sealed under the retained previous epoch must fill epoch zero's
     // gap, not be mistaken for a replay or a counter in the new epoch.
@@ -2255,8 +2255,8 @@ fn inbound_counter_gap_estimate_tracks_retained_epoch_stragglers_across_rekey() 
     net.pump(1);
     let after_straggler = net.hosts[1].stats().inbound_counter_gap_loss_estimate;
     assert_eq!(
-        after_straggler.unresolved_reordering_gaps,
-        before_straggler.unresolved_reordering_gaps - 1
+        after_straggler.unresolved_counter_gaps,
+        before_straggler.unresolved_counter_gaps - 1
     );
     assert_eq!(
         after_straggler.aged_out_gaps,

@@ -117,6 +117,11 @@ pub struct OpenedDataPacket {
     pub epoch: u64,
     /// The packet counter within that epoch.
     pub counter: u64,
+    /// The oldest counter in this epoch that was not too old for the replay
+    /// window immediately after this packet opened. Counters below it can never
+    /// become deliverable under this epoch; counters at or above it may still be
+    /// rejected as duplicates.
+    pub oldest_acceptable_counter: u64,
     /// Whether the packet opened under the retained superseded epoch rather
     /// than the current one.
     pub retained_previous_epoch: bool,
@@ -379,11 +384,12 @@ impl Session {
         packet: &[u8],
     ) -> Result<OpenedDataPacket, DataError> {
         let error = match self.current.receiver.open_with_counter(suite, packet) {
-            Ok((plaintext, counter)) => {
+            Ok((plaintext, counter, oldest_acceptable_counter)) => {
                 return Ok(OpenedDataPacket {
                     plaintext,
                     epoch: self.current.receiver.epoch(),
                     counter,
+                    oldest_acceptable_counter,
                     retained_previous_epoch: false,
                 });
             }
@@ -398,11 +404,12 @@ impl Session {
 
         if let Some(previous) = self.previous.as_mut() {
             match previous.receiver.open_with_counter(suite, packet) {
-                Ok((plaintext, counter)) => {
+                Ok((plaintext, counter, oldest_acceptable_counter)) => {
                     return Ok(OpenedDataPacket {
                         plaintext,
                         epoch: previous.receiver.epoch(),
                         counter,
+                        oldest_acceptable_counter,
                         retained_previous_epoch: true,
                     });
                 }

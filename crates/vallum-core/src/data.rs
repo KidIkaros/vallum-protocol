@@ -252,6 +252,11 @@ impl Receiver {
         self.filter.next()
     }
 
+    /// The oldest counter not yet aged out of this receiver's window.
+    pub(crate) fn oldest_acceptable_counter(&self) -> u64 {
+        self.filter.oldest_acceptable()
+    }
+
     /// Open one transport packet.
     ///
     /// # Errors
@@ -271,7 +276,7 @@ impl Receiver {
         packet: &[u8],
     ) -> Result<Vec<u8>, DataError> {
         self.open_with_counter(suite, packet)
-            .map(|(plaintext, _)| plaintext)
+            .map(|(plaintext, _, _)| plaintext)
     }
 
     /// As [`Self::open`], additionally returning the authenticated counter.
@@ -282,7 +287,7 @@ impl Receiver {
         &mut self,
         suite: &S,
         packet: &[u8],
-    ) -> Result<(Vec<u8>, u64), DataError> {
+    ) -> Result<(Vec<u8>, u64, u64), DataError> {
         let message = Message::parse(packet)?;
         message.expect_type(MessageType::Data)?;
         message.expect_suite(self.suite_id)?;
@@ -312,7 +317,8 @@ impl Receiver {
 
         // The prefix is inside the AEAD, so it is as authentic as the payload;
         // the padding after it is discarded.
-        strip_padding(&pre_image).map(|plaintext| (plaintext, counter))
+        strip_padding(&pre_image)
+            .map(|plaintext| (plaintext, counter, self.oldest_acceptable_counter()))
     }
 }
 

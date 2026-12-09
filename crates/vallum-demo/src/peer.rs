@@ -791,7 +791,7 @@ impl<'a> Session<'a> {
                         probe.retired_unanswered,
                         inbound.aged_out_gaps,
                         inbound.authenticated_received,
-                        inbound.unresolved_reordering_gaps,
+                        inbound.unresolved_counter_gaps,
                     ));
                 }
                 return Ok(());

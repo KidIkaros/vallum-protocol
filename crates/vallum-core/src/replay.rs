@@ -61,6 +61,14 @@ impl ReplayFilter {
         self.next
     }
 
+    /// The oldest counter that is not too old for the current window.
+    ///
+    /// A counter at or above this floor may still be rejected as a duplicate;
+    /// the floor only separates age-out from ordinary in-window replay state.
+    pub(crate) fn oldest_acceptable(&self) -> u64 {
+        self.next.saturating_sub(REPLAY_WINDOW - 1)
+    }
+
     /// Record `counter`, or reject it as a replay.
     ///
     /// Call this **only** with an authenticated counter: see the module docs.
@@ -205,6 +213,7 @@ mod tests {
     fn counters_below_the_window_are_too_old() {
         let mut f = ReplayFilter::new();
         f.accept(REPLAY_WINDOW + 10).unwrap();
+        assert_eq!(f.oldest_acceptable(), 12);
         assert!(f.accept(10).is_err(), "10 is below the window floor");
         assert!(f.accept(11).is_err(), "11 is the window floor itself");
         assert_eq!(f.accept(12), Ok(()), "12 is the oldest in-window counter");

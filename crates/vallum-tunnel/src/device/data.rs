@@ -91,6 +91,7 @@ impl Device {
             self.peers[index].inbound_loss.observe(
                 opened.epoch,
                 opened.counter,
+                opened.oldest_acceptable_counter,
                 opened.retained_previous_epoch,
             );
         }
