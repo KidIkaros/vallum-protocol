@@ -18,3 +18,4 @@ These ADRs govern the **Vallum Protocol** crates and wire contracts preserved wh
 | [ADR-0062](0062-vrc2-cpace-reach-pairing.md) | VRC2 Reach pairing uses CPace-decaf448/SHAKE-256 |
 | [ADR-0063](0063-reach-direct-path-manager.md) | Reach direct-path manager and the external indirection boundary |
 | [ADR-0064](0064-reach-path-validation-state-machine.md) | Reach path validation, nomination, and migration state machine |
+| [ADR-0065](0065-tunnel-endpoint-validation-composition.md) | Tunnel endpoint validation composition boundary |
