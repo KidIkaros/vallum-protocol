@@ -9,8 +9,9 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use vallum_crypto::{CryptoSuite, Randomness};
+use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
 
 use crate::consent_driver::{ConsentDriverAction, ConsentProbeDriver};
 use crate::freshness::{ConsentConfig, ConsentFreshness, ConsentStatus};
@@ -86,11 +87,12 @@ pub struct SelectedPathConfig {
 
 /// Composed post-selection path driver.
 ///
-/// The path key is borrowed rather than copied so the caller retains ownership
-/// and zeroization responsibility.
+/// The driver owns a shared handle to the path key so it can live inside
+/// per-peer application state without borrowing from that same state.
+/// [`SharedSecret`] scrubs the key bytes when the last handle is dropped.
 pub struct SelectedPathDriver<'a> {
     suite: &'a dyn CryptoSuite,
-    path_key: &'a [u8; 32],
+    path_key: Arc<SharedSecret>,
     consent: ConsentProbeDriver<'a>,
     migration: MigrationProbeDriver<'a>,
     consent_config: ConsentConfig,
@@ -98,9 +100,12 @@ pub struct SelectedPathDriver<'a> {
 
 impl<'a> SelectedPathDriver<'a> {
     /// Construct a driver for a newly selected exact path at epoch zero.
+    ///
+    /// The key may be passed as a [`SharedSecret`] (the driver takes ownership)
+    /// or as a shared [`Arc`] handle (the driver shares ownership).
     pub fn new(
         suite: &'a dyn CryptoSuite,
-        path_key: &'a [u8; 32],
+        path_key: impl Into<Arc<SharedSecret>>,
         local_role: ReachRole,
         local: SocketAddr,
         remote: SocketAddr,
@@ -120,7 +125,7 @@ impl<'a> SelectedPathDriver<'a> {
     /// Construct a driver with explicit freshness and migration policy.
     pub fn with_config(
         suite: &'a dyn CryptoSuite,
-        path_key: &'a [u8; 32],
+        path_key: impl Into<Arc<SharedSecret>>,
         local_role: ReachRole,
         local: SocketAddr,
         remote: SocketAddr,
@@ -145,11 +150,12 @@ impl<'a> SelectedPathDriver<'a> {
             0,
             config.migration,
         )?;
+        let path_key = path_key.into();
         Ok(Self {
             suite,
+            consent: ConsentProbeDriver::new(suite, Arc::clone(&path_key), freshness),
+            migration: MigrationProbeDriver::new(suite, Arc::clone(&path_key), migration),
             path_key,
-            consent: ConsentProbeDriver::new(suite, path_key, freshness),
-            migration: MigrationProbeDriver::new(suite, path_key, migration),
             consent_config: config.consent,
         })
     }
@@ -221,17 +227,26 @@ impl<'a> SelectedPathDriver<'a> {
         Ok(out)
     }
 
-    /// Observe authenticated ordinary traffic from `remote` as a migration trigger.
+    /// Observe authenticated ordinary traffic arriving on exact tuple
+    /// `local`/`remote` as a migration trigger.
+    ///
+    /// `local` is the exact local destination on which the traffic arrived;
+    /// see [`MigrationValidator::observe_authenticated_remote`].
     pub fn observe_authenticated_remote(
         &mut self,
+        local: SocketAddr,
         remote: SocketAddr,
         bytes_received: usize,
         rng: &mut dyn Randomness,
         now_ms: u64,
     ) -> Result<Vec<SelectedPathAction>, ReachError> {
-        let actions =
-            self.migration
-                .observe_authenticated_remote(remote, bytes_received, rng, now_ms)?;
+        let actions = self.migration.observe_authenticated_remote(
+            local,
+            remote,
+            bytes_received,
+            rng,
+            now_ms,
+        )?;
         self.encode_migration(actions, now_ms)
     }
 
@@ -305,8 +320,11 @@ impl<'a> SelectedPathDriver<'a> {
                         now_ms,
                         self.consent_config,
                     ) {
-                        self.consent =
-                            ConsentProbeDriver::new(self.suite, self.path_key, freshness);
+                        self.consent = ConsentProbeDriver::new(
+                            self.suite,
+                            Arc::clone(&self.path_key),
+                            freshness,
+                        );
                     }
                     out.push(SelectedPathAction::MigrationSucceeded {
                         epoch,
@@ -349,7 +367,7 @@ impl fmt::Debug for SelectedPathDriver<'_> {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use vallum_crypto::Randomness;
+    use vallum_crypto::{Randomness, SharedSecret};
     use vallum_crypto_sdk::Suite;
 
     use super::*;
@@ -380,14 +398,14 @@ mod tests {
 
     fn driver<'a>(
         suite: &'a Suite,
-        key: &'a [u8; 32],
+        key: &[u8; 32],
         role: ReachRole,
         local: SocketAddr,
         remote: SocketAddr,
     ) -> SelectedPathDriver<'a> {
         SelectedPathDriver::with_config(
             suite,
-            key,
+            SharedSecret::new(*key),
             role,
             local,
             remote,
@@ -412,7 +430,7 @@ mod tests {
         let mut rng = TestRng(1);
 
         let triggered = validating
-            .observe_authenticated_remote(a_new, 100, &mut rng, 0)
+            .observe_authenticated_remote(b, a_new, 100, &mut rng, 0)
             .expect("migration trigger");
         let SelectedPathAction::SendProbe {
             purpose: SelectedProbePurpose::Migration,

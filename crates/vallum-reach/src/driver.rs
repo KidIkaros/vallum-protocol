@@ -12,8 +12,9 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use vallum_crypto::{CryptoSuite, Randomness};
+use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
 
 use crate::checklist::{PathAction, PathChecklist, PathChecklistStatus};
 use crate::probe::{
@@ -104,11 +105,13 @@ pub enum PathDriverAction {
 /// Sans-IO `VRP2` driver for one Reach path-validation session.
 ///
 /// The suite reference, path key, exchange role, and checklist are fixed for
-/// the lifetime of the driver. The path key is borrowed rather than copied so
-/// the caller retains ownership and zeroization responsibility.
+/// the lifetime of the driver. The driver owns a shared handle to the path key
+/// so it can live inside per-peer application state without borrowing from
+/// that same state; [`SharedSecret`] scrubs the key bytes when the last handle
+/// is dropped.
 pub struct PathProbeDriver<'a> {
     suite: &'a dyn CryptoSuite,
-    path_key: &'a [u8; 32],
+    path_key: Arc<SharedSecret>,
     checklist: PathChecklist,
     security_policy: ProbeSecurityPolicy,
     seed_sent_total: usize,
@@ -128,16 +131,19 @@ impl<'a> PathProbeDriver<'a> {
     /// emitting probes whose responses can never be recognized.
     pub fn new(
         suite: &'a dyn CryptoSuite,
-        path_key: &'a [u8; 32],
+        path_key: impl Into<Arc<SharedSecret>>,
         checklist: PathChecklist,
     ) -> Result<Self, ReachError> {
         Self::with_policy(suite, path_key, checklist, ProbeSecurityPolicy::default())
     }
 
     /// Construct a driver with explicit local probe-security policy.
+    ///
+    /// The key may be passed as a [`SharedSecret`] (the driver takes ownership)
+    /// or as a shared [`Arc`] handle (the driver shares ownership).
     pub fn with_policy(
         suite: &'a dyn CryptoSuite,
-        path_key: &'a [u8; 32],
+        path_key: impl Into<Arc<SharedSecret>>,
         checklist: PathChecklist,
         security_policy: ProbeSecurityPolicy,
     ) -> Result<Self, ReachError> {
@@ -161,7 +167,7 @@ impl<'a> PathProbeDriver<'a> {
         let pair_count = checklist.pair_count();
         Ok(Self {
             suite,
-            path_key,
+            path_key: path_key.into(),
             checklist,
             security_policy,
             seed_sent_total: 0,
@@ -233,7 +239,8 @@ impl<'a> PathProbeDriver<'a> {
     ) -> Result<Vec<PathDriverAction>, ReachError> {
         let mut out = Vec::new();
         let sender_role = self.checklist.role().peer();
-        let Some(probe) = decode_path_probe(self.suite, self.path_key, sender_role, datagram)
+        let Some(probe) =
+            decode_path_probe(self.suite, self.path_key.as_bytes(), sender_role, datagram)
         else {
             return Ok(out);
         };
@@ -326,7 +333,7 @@ impl<'a> PathProbeDriver<'a> {
                     }
                     let bytes = encode_path_probe(
                         self.suite,
-                        self.path_key,
+                        self.path_key.as_bytes(),
                         self.checklist.role(),
                         kind,
                         &transaction,
@@ -473,7 +480,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::net::SocketAddr;
 
-    use vallum_crypto::Randomness;
+    use vallum_crypto::{Randomness, SharedSecret};
     use vallum_crypto_sdk::Suite;
 
     use super::*;
@@ -517,9 +524,12 @@ mod tests {
     fn start_emits_authenticated_wire_challenge() {
         let suite = Suite::PostLatticeDual;
         let path_key = [42u8; 32];
-        let mut driver =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Offerer, &suite))
-                .expect("test driver");
+        let mut driver = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Offerer, &suite),
+        )
+        .expect("test driver");
         let mut rng = TestRng(1);
         let actions = driver.start(&mut rng, 0).expect("driver start");
         assert_eq!(actions.len(), 1);
@@ -547,9 +557,12 @@ mod tests {
     fn retransmission_reuses_the_same_wire_datagram() {
         let suite = Suite::PostLatticeDual;
         let path_key = [42u8; 32];
-        let mut driver =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Offerer, &suite))
-                .expect("test driver");
+        let mut driver = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Offerer, &suite),
+        )
+        .expect("test driver");
         let mut rng = TestRng(1);
         let first = driver.start(&mut rng, 1_000).expect("driver start");
         let PathDriverAction::SendProbe {
@@ -575,9 +588,12 @@ mod tests {
     fn malformed_and_wrong_direction_datagrams_are_ignored() {
         let suite = Suite::PostLatticeDual;
         let path_key = [42u8; 32];
-        let mut driver =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Offerer, &suite))
-                .expect("test driver");
+        let mut driver = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Offerer, &suite),
+        )
+        .expect("test driver");
         let mut rng = TestRng(1);
         assert!(driver
             .on_datagram(
@@ -636,12 +652,18 @@ mod tests {
     fn two_wire_drivers_validate_and_nominate_one_pair() {
         let suite = Suite::PostLatticeDual;
         let path_key = [42u8; 32];
-        let mut offerer =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Offerer, &suite))
-                .expect("test driver");
-        let mut joiner =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Joiner, &suite))
-                .expect("test driver");
+        let mut offerer = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Offerer, &suite),
+        )
+        .expect("test driver");
+        let mut joiner = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Joiner, &suite),
+        )
+        .expect("test driver");
         let mut offerer_rng = TestRng(1);
         let mut joiner_rng = TestRng(1_000);
         let mut queue = VecDeque::new();
@@ -731,7 +753,8 @@ mod tests {
         .expect("test checklist");
         let pair0 = *checklist.pair(0).expect("pair zero");
         let pair1 = *checklist.pair(1).expect("pair one");
-        let mut driver = PathProbeDriver::new(&suite, &path_key, checklist).expect("test driver");
+        let mut driver = PathProbeDriver::new(&suite, SharedSecret::new(path_key), checklist)
+            .expect("test driver");
         let mut rng = TestRng(7);
 
         let initial = driver.start(&mut rng, 0).expect("driver start");
@@ -821,7 +844,7 @@ mod tests {
             vec![addr("192.0.2.1:4000")],
         )
         .expect("bad identity checklist fixture");
-        assert!(PathProbeDriver::new(&suite, &path_key, bad_checklist).is_err());
+        assert!(PathProbeDriver::new(&suite, SharedSecret::new(path_key), bad_checklist).is_err());
     }
 
     #[test]
@@ -834,7 +857,7 @@ mod tests {
         };
         let mut driver = PathProbeDriver::with_policy(
             &suite,
-            &path_key,
+            SharedSecret::new(path_key),
             checklist(ReachRole::Offerer, &suite),
             policy,
         )
@@ -864,9 +887,12 @@ mod tests {
     fn answered_request_spacing_is_enforced_per_pair() {
         let suite = Suite::PostLatticeDual;
         let path_key = [42u8; 32];
-        let mut driver =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Joiner, &suite))
-                .expect("test driver");
+        let mut driver = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Joiner, &suite),
+        )
+        .expect("test driver");
         let mut rng = TestRng(1);
         let pair = *driver.checklist().pair(0).expect("pair");
         for (transaction_byte, now, expect_response) in
@@ -908,9 +934,12 @@ mod tests {
     fn terminal_no_direct_path_is_reported_once() {
         let suite = Suite::PostLatticeDual;
         let path_key = [42u8; 32];
-        let mut driver =
-            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Offerer, &suite))
-                .expect("test driver");
+        let mut driver = PathProbeDriver::new(
+            &suite,
+            SharedSecret::new(path_key),
+            checklist(ReachRole::Offerer, &suite),
+        )
+        .expect("test driver");
         let mut rng = TestRng(1);
         driver.start(&mut rng, 0).expect("driver start");
         let expired = driver.poll(&mut rng, 4_000).expect("expiry poll");

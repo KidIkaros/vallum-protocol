@@ -9,8 +9,9 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use vallum_crypto::{CryptoSuite, Randomness};
+use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
 
 use crate::migration::{MigrationAction, MigrationValidator};
 use crate::probe::{
@@ -63,24 +64,28 @@ pub enum MigrationDriverAction {
 
 /// Sans-IO wire driver for one migration validator.
 ///
-/// The path key is borrowed rather than copied so the caller retains ownership
-/// and zeroization responsibility.
+/// The driver owns a shared handle to the path key so it can live inside
+/// per-peer application state without borrowing from that same state.
+/// [`SharedSecret`] scrubs the key bytes when the last handle is dropped.
 pub struct MigrationProbeDriver<'a> {
     suite: &'a dyn CryptoSuite,
-    path_key: &'a [u8; 32],
+    path_key: Arc<SharedSecret>,
     validator: MigrationValidator,
 }
 
 impl<'a> MigrationProbeDriver<'a> {
     /// Construct a wire driver around an existing migration validator.
+    ///
+    /// The key may be passed as a [`SharedSecret`] (the driver takes ownership)
+    /// or as a shared [`Arc`] handle (the driver shares ownership).
     pub fn new(
         suite: &'a dyn CryptoSuite,
-        path_key: &'a [u8; 32],
+        path_key: impl Into<Arc<SharedSecret>>,
         validator: MigrationValidator,
     ) -> Self {
         Self {
             suite,
-            path_key,
+            path_key: path_key.into(),
             validator,
         }
     }
@@ -95,13 +100,15 @@ impl<'a> MigrationProbeDriver<'a> {
         self.validator.next_wake_ms()
     }
 
-    /// Observe authenticated ordinary traffic from `remote`.
+    /// Observe authenticated ordinary traffic arriving on exact tuple
+    /// `local`/`remote`.
     ///
     /// The host must call this only after payload authentication succeeds. The
     /// driver treats the observation strictly as validation evidence and never
     /// as permission to migrate ordinary traffic directly.
     pub fn observe_authenticated_remote(
         &mut self,
+        local: SocketAddr,
         remote: SocketAddr,
         bytes_received: usize,
         rng: &mut dyn Randomness,
@@ -109,6 +116,7 @@ impl<'a> MigrationProbeDriver<'a> {
     ) -> Result<Vec<MigrationDriverAction>, ReachError> {
         let actions = self.validator.observe_authenticated_remote(
             self.suite,
+            local,
             remote,
             bytes_received,
             rng,
@@ -130,7 +138,8 @@ impl<'a> MigrationProbeDriver<'a> {
         now_ms: u64,
     ) -> Result<Vec<MigrationDriverAction>, ReachError> {
         let sender_role = self.validator.role().peer();
-        let Some(probe) = decode_path_probe(self.suite, self.path_key, sender_role, datagram)
+        let Some(probe) =
+            decode_path_probe(self.suite, self.path_key.as_bytes(), sender_role, datagram)
         else {
             return Ok(vec![]);
         };
@@ -160,7 +169,7 @@ impl<'a> MigrationProbeDriver<'a> {
                 } => {
                     let bytes = encode_path_probe_with_id(
                         self.suite,
-                        self.path_key,
+                        self.path_key.as_bytes(),
                         self.validator.role(),
                         kind,
                         &transaction,
@@ -213,7 +222,7 @@ impl fmt::Debug for MigrationProbeDriver<'_> {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use vallum_crypto::Randomness;
+    use vallum_crypto::{Randomness, SharedSecret};
     use vallum_crypto_sdk::Suite;
 
     use super::*;
@@ -243,11 +252,11 @@ mod tests {
         addr("192.0.2.2:4000")
     }
 
-    fn make_driver<'a>(suite: &'a Suite, key: &'a [u8; 32]) -> MigrationProbeDriver<'a> {
+    fn make_driver<'a>(suite: &'a Suite, key: &[u8; 32]) -> MigrationProbeDriver<'a> {
         let validator =
             MigrationValidator::new(suite, ReachRole::Offerer, offerer_addr(), joiner_addr())
                 .expect("validator fixture");
-        MigrationProbeDriver::new(suite, key, validator)
+        MigrationProbeDriver::new(suite, SharedSecret::new(*key), validator)
     }
 
     fn trigger_driver(
@@ -255,8 +264,9 @@ mod tests {
         remote: SocketAddr,
     ) -> Vec<MigrationDriverAction> {
         let mut rng = TestRng(1);
+        let (active_local, _) = driver.validator().active_endpoints();
         driver
-            .observe_authenticated_remote(remote, 100, &mut rng, 0)
+            .observe_authenticated_remote(active_local, remote, 100, &mut rng, 0)
             .expect("migration trigger")
     }
 
@@ -382,7 +392,7 @@ mod tests {
         let remote = addr("192.0.2.2:5000");
         let mut rng = TestRng(1);
         let out = driver
-            .observe_authenticated_remote(remote, 20, &mut rng, 0)
+            .observe_authenticated_remote(offerer_addr(), remote, 20, &mut rng, 0)
             .expect("budget trigger");
         assert_eq!(out, vec![MigrationDriverAction::ProbeSuppressed { remote }]);
     }

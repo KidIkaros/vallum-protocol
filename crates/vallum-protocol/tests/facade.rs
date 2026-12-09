@@ -448,6 +448,7 @@ mod with_tunnel {
                         &mut bob_dev,
                         Event::Datagram {
                             source: alice_addr,
+                            local: bob_addr,
                             bytes,
                         },
                     )
@@ -467,6 +468,7 @@ mod with_tunnel {
                         &mut alice_dev,
                         Event::Datagram {
                             source: bob_addr,
+                            local: alice_addr,
                             bytes,
                         },
                     )

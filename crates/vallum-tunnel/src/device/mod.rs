@@ -194,6 +194,14 @@ pub enum Event {
     Datagram {
         /// Where the datagram appeared to come from.
         source: SocketAddr,
+        /// The exact local socket on which the datagram arrived.
+        ///
+        /// The host owns its sockets and always knows which one it read from.
+        /// For a socket bound to a specific interface address this is exact.
+        /// A wildcard-bound host without packet-info support reports the
+        /// socket's bound address instead; exact-path validation degrades to
+        /// that less precise tuple rather than guessing.
+        local: SocketAddr,
         /// The datagram itself.
         bytes: Vec<u8>,
     },
@@ -262,6 +270,11 @@ pub enum Action {
         peer: PeerId,
         /// Candidate remote endpoint.
         source: SocketAddr,
+        /// Exact local socket on which the triggering traffic arrived.
+        ///
+        /// The composition layer validates the exact path (`local`, `source`)
+        /// rather than assuming the previously validated local interface.
+        local: SocketAddr,
         /// UDP datagram length, for anti-amplification byte accounting.
         bytes_received: usize,
     },
@@ -965,8 +978,12 @@ impl Device {
         self.now_ms = clock.monotonic_ms;
         let mut out = Vec::new();
         match event {
-            Event::Datagram { source, bytes } => {
-                self.on_datagram(clock, source, &bytes, rng, &mut out);
+            Event::Datagram {
+                source,
+                local,
+                bytes,
+            } => {
+                self.on_datagram(clock, source, local, &bytes, rng, &mut out);
             }
             Event::OutboundIp { packet } => {
                 self.on_outbound_ip(clock, packet, rng, &mut out);

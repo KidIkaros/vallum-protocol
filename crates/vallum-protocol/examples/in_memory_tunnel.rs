@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut bob_dev,
                 Event::Datagram {
                     source: alice_ep,
+                    local: bob_ep,
                     bytes: datagram,
                 },
             )? {
@@ -93,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &mut alice_dev,
                 Event::Datagram {
                     source: bob_ep,
+                    local: alice_ep,
                     bytes: datagram,
                 },
             )? {

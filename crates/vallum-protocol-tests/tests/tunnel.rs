@@ -192,7 +192,7 @@ struct Host {
     /// Every datagram handed to the caller to send, in order.
     sent: Vec<Vec<u8>>,
     /// Endpoint-validation requests emitted by the device.
-    validation_required: Vec<(PeerId, SocketAddr, usize)>,
+    validation_required: Vec<(PeerId, SocketAddr, SocketAddr, usize)>,
 }
 
 impl Host {
@@ -259,10 +259,13 @@ impl Net {
                 Action::EndpointValidationRequired {
                     peer,
                     source,
+                    local,
                     bytes_received,
-                } => self.hosts[host]
-                    .validation_required
-                    .push((peer, source, bytes_received)),
+                } => {
+                    self.hosts[host]
+                        .validation_required
+                        .push((peer, source, local, bytes_received))
+                }
                 Action::Refused { .. } => {}
                 _ => {}
             }
@@ -315,8 +318,13 @@ impl Net {
             for index in 0..self.hosts.len() {
                 let host = &mut self.hosts[index];
                 let mut events = Vec::new();
+                let local = host.endpoint;
                 while let Some((source, bytes)) = host.inbox.pop_front() {
-                    events.push(Event::Datagram { source, bytes });
+                    events.push(Event::Datagram {
+                        source,
+                        local,
+                        bytes,
+                    });
                 }
                 events.push(Event::Tick);
                 for event in events {
@@ -333,10 +341,12 @@ impl Net {
                             Action::EndpointValidationRequired {
                                 peer,
                                 source,
+                                local,
                                 bytes_received,
-                            } => host
-                                .validation_required
-                                .push((peer, source, bytes_received)),
+                            } => {
+                                host.validation_required
+                                    .push((peer, source, local, bytes_received))
+                            }
                             Action::Refused { .. } => {}
                             _ => {}
                         }
@@ -698,7 +708,7 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
     let a_peer = net.hosts[1].peer_id();
     assert_eq!(
         net.hosts[1].validation_required,
-        vec![(a_peer, migrated, datagram_len)]
+        vec![(a_peer, migrated, endpoint(B_EP), datagram_len)]
     );
     assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
 
@@ -742,7 +752,7 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
     let key = [7u8; 32];
     let mut driver = SelectedPathDriver::new(
         &*suite,
-        &key,
+        SharedSecret::new(key),
         ReachRole::Offerer,
         endpoint(B_EP),
         endpoint(A_EP),
@@ -751,7 +761,13 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
     .expect("selected path driver");
     let mut rng = TestRng(9);
     let actions = driver
-        .observe_authenticated_remote(migrated, datagram_len, &mut rng, net.clock_ms)
+        .observe_authenticated_remote(
+            endpoint(B_EP),
+            migrated,
+            datagram_len,
+            &mut rng,
+            net.clock_ms,
+        )
         .expect("migration trigger");
     let SelectedPathAction::SendProbe {
         bytes: challenge, ..
@@ -765,7 +781,7 @@ fn reach_migration_success_composes_back_into_tunnel_endpoint_commit() {
     // that the challenger embedded in the identifier.
     let mut peer_driver = SelectedPathDriver::new(
         &*suite,
-        &key,
+        SharedSecret::new(key),
         ReachRole::Joiner,
         endpoint(A_EP),
         endpoint(B_EP),
@@ -1886,6 +1902,7 @@ fn a_forged_resp_hello_costs_no_kem_work() {
         clock,
         Event::Datagram {
             source: endpoint(B_EP),
+            local: endpoint(A_EP),
             bytes: forged,
         },
         &mut host.rng,

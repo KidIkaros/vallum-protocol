@@ -32,6 +32,7 @@ impl Device {
         &mut self,
         clock: Clock,
         source: SocketAddr,
+        local: SocketAddr,
         bytes: &[u8],
         rng: &mut dyn Randomness,
         out: &mut Vec<Action>,
@@ -87,6 +88,7 @@ impl Device {
             out.push(Action::EndpointValidationRequired {
                 peer: PeerId::from_index(index),
                 source,
+                local,
                 bytes_received: bytes.len(),
             });
         }

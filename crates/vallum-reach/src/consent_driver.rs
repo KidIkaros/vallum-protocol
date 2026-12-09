@@ -11,8 +11,9 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use vallum_crypto::{CryptoSuite, Randomness};
+use vallum_crypto::{CryptoSuite, Randomness, SharedSecret};
 
 use crate::freshness::{ConsentAction, ConsentFreshness, ConsentStatus};
 use crate::probe::{
@@ -44,24 +45,28 @@ pub enum ConsentDriverAction {
 
 /// Sans-IO wire driver for one consent-freshness context.
 ///
-/// The path key is borrowed rather than copied so the caller retains ownership
-/// and zeroization responsibility.
+/// The driver owns a shared handle to the path key so it can live inside
+/// per-peer application state without borrowing from that same state.
+/// [`SharedSecret`] scrubs the key bytes when the last handle is dropped.
 pub struct ConsentProbeDriver<'a> {
     suite: &'a dyn CryptoSuite,
-    path_key: &'a [u8; 32],
+    path_key: Arc<SharedSecret>,
     freshness: ConsentFreshness,
 }
 
 impl<'a> ConsentProbeDriver<'a> {
     /// Construct a wire driver around an existing freshness state machine.
+    ///
+    /// The key may be passed as a [`SharedSecret`] (the driver takes ownership)
+    /// or as a shared [`Arc`] handle (the driver shares ownership).
     pub fn new(
         suite: &'a dyn CryptoSuite,
-        path_key: &'a [u8; 32],
+        path_key: impl Into<Arc<SharedSecret>>,
         freshness: ConsentFreshness,
     ) -> Self {
         Self {
             suite,
-            path_key,
+            path_key: path_key.into(),
             freshness,
         }
     }
@@ -108,7 +113,8 @@ impl<'a> ConsentProbeDriver<'a> {
         now_ms: u64,
     ) -> Result<Vec<ConsentDriverAction>, ReachError> {
         let sender_role = self.freshness.role().peer();
-        let Some(probe) = decode_path_probe(self.suite, self.path_key, sender_role, datagram)
+        let Some(probe) =
+            decode_path_probe(self.suite, self.path_key.as_bytes(), sender_role, datagram)
         else {
             return Ok(vec![]);
         };
@@ -131,7 +137,7 @@ impl<'a> ConsentProbeDriver<'a> {
                 } => {
                     let bytes = encode_path_probe_with_id(
                         self.suite,
-                        self.path_key,
+                        self.path_key.as_bytes(),
                         self.freshness.role(),
                         kind,
                         &transaction,
@@ -167,7 +173,7 @@ impl fmt::Debug for ConsentProbeDriver<'_> {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use vallum_crypto::Randomness;
+    use vallum_crypto::{Randomness, SharedSecret};
     use vallum_crypto_sdk::Suite;
 
     use super::*;
@@ -206,14 +212,14 @@ mod tests {
 
     fn make_driver<'a>(
         suite: &'a Suite,
-        key: &'a [u8; 32],
+        key: &[u8; 32],
         role: ReachRole,
     ) -> ConsentProbeDriver<'a> {
         let (local, remote) = endpoints(role);
         let freshness =
             ConsentFreshness::for_selected_with_config(suite, 0, role, local, remote, 0, config())
                 .expect("freshness fixture");
-        ConsentProbeDriver::new(suite, key, freshness)
+        ConsentProbeDriver::new(suite, SharedSecret::new(*key), freshness)
     }
 
     #[test]

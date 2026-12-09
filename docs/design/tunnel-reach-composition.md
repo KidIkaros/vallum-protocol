@@ -9,25 +9,27 @@ the host connects them explicitly.
 ```text
 peer identity/handle
 Reach exchange role
-Reach path key (owned and zeroized by the host)
+Reach path key (shared ownership with the drivers, zeroized on last drop)
 active exact path epoch
 active exact local/remote endpoints
-ConsentProbeDriver
-MigrationProbeDriver
+SelectedPathDriver (composed consent freshness + migration validation)
 latest tunnel committed endpoint
 ```
 
 The exact local endpoint means the UDP destination tuple on which traffic was
-received, not merely the socket's wildcard bind. Host socket integration must
-supply destination metadata (`IP_PKTINFO`/`IPV6_PKTINFO` or equivalent) where
-required.
+received, not merely the socket's wildcard bind. A host that binds sockets to
+specific interface addresses knows this by construction. A wildcard-bound host
+must either supply destination metadata (`IP_PKTINFO`/`IPV6_PKTINFO` or
+equivalent) or honestly report the socket's bound address, in which case
+exact-path validation degrades to that less precise tuple rather than
+guessing.
 
 ## Event composition
 
 ```text
-1. tunnel emits EndpointValidationRequired { peer, source, bytes_received }
-2. host locates that peer's MigrationProbeDriver
-3. host calls observe_authenticated_remote(source, bytes_received, rng, now)
+1. tunnel emits EndpointValidationRequired { peer, source, local, bytes_received }
+2. host locates that peer's SelectedPathDriver
+3. host calls observe_authenticated_remote(local, source, bytes_received, rng, now)
 4. emitted SendProbe actions are transmitted from their exact local tuple
    over the same UDP socket/port namespace as tunnel traffic
 5. inbound VRP2 datagrams are decoded by the composed post-selection driver;
@@ -61,12 +63,16 @@ keepalive policy is separate and does not renew consent.
 - validation transactions are unpredictable, single-use, and expired;
 - responses must match the challenged exact-path identifier;
 - pinned tunnel endpoints must not be overridden by validation composition;
-- probe sends must use exact tuple metadata, not merely a wildcard socket.
+- probe sends must use exact tuple metadata, not merely a wildcard socket;
+- migration validation uses the exact local tuple on which trigger traffic
+  arrived, never an assumed interface.
 
-## Deliberately unresolved implementation work
+## Implementation status
 
-This memo is not yet a runtime implementation. The composition layer still
-needs a concrete home: examples/tests can provide an in-memory reference host
-first, then downstream product integration can implement the real socket host.
-Trigger-rate limiting at the tunnel/composition boundary also needs a concrete
-budget so a hostile peer cannot force excess validation work.
+Trigger-rate limiting at the tunnel boundary is implemented: at most one
+`EndpointValidationRequired` per peer per 500 ms. The in-memory reference
+composition is proven in the tunnel integration tests. The concrete real-socket
+host is the `vallum-demo` binary: it composes the exact event flow above over
+real UDP sockets and serves as the reference implementation for downstream
+integrators. Hosts with unusual requirements may still hand-compose; the
+invariants below are the contract either way.

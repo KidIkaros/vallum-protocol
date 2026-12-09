@@ -231,28 +231,39 @@ impl MigrationValidator {
         self.outstanding.is_some()
     }
 
-    /// Observe authenticated ordinary traffic from `remote`.
+    /// Observe authenticated ordinary traffic arriving on exact tuple
+    /// `local`/`remote`.
     ///
-    /// `bytes_received` must be the UDP datagram length. Only authenticated
-    /// traffic may be reported here. Traffic from the active tuple only updates
-    /// accounting; traffic from a new tuple may trigger validation but never
-    /// commits the endpoint directly.
+    /// `local` is the exact local destination on which the triggering traffic
+    /// arrived. In the common remote-rebinding case it equals the active local
+    /// endpoint; on a multihomed host it may differ, and the validation then
+    /// validates the exact path the traffic actually used rather than assuming
+    /// the previously validated local interface. `bytes_received` must be the
+    /// UDP datagram length. Only authenticated traffic may be reported here.
+    /// Traffic on the active exact path only updates accounting. Traffic on
+    /// any other exact tuple — a changed remote, a changed local destination,
+    /// or both — may trigger validation but never commits the endpoint
+    /// directly. A local-only change is how a host that migrated its own
+    /// socket or interface validates the new exact path when peer traffic
+    /// starts arriving on it.
     pub fn observe_authenticated_remote(
         &mut self,
         suite: &dyn CryptoSuite,
+        local: SocketAddr,
         remote: SocketAddr,
         bytes_received: usize,
         rng: &mut dyn Randomness,
         now_ms: u64,
     ) -> Result<Vec<MigrationAction>, ReachError> {
         self.credit_remote(remote, bytes_received, now_ms);
-        let (_, active_remote) = self.active_endpoints();
-        if remote == active_remote {
+        let (active_local, active_remote) = self.active_endpoints();
+        if local == active_local && remote == active_remote {
             return Ok(vec![]);
         }
         if let Some(outstanding) = &self.outstanding {
-            let (_, candidate_remote) = self.endpoints_for(outstanding.offerer, outstanding.joiner);
-            if remote != candidate_remote {
+            let (candidate_local, candidate_remote) =
+                self.endpoints_for(outstanding.offerer, outstanding.joiner);
+            if local != candidate_local || remote != candidate_remote {
                 return Ok(vec![]);
             }
         }
@@ -260,7 +271,6 @@ impl MigrationValidator {
             return Ok(vec![]);
         }
 
-        let (local, _) = self.active_endpoints();
         let (offerer, joiner) = match self.local_role {
             ReachRole::Offerer => (local, remote),
             ReachRole::Joiner => (remote, local),
@@ -563,8 +573,16 @@ mod tests {
         now_ms: u64,
     ) -> Vec<MigrationAction> {
         let mut rng = TestRng(1);
+        let (active_local, _) = validator.active_endpoints();
         validator
-            .observe_authenticated_remote(&Suite::PostLatticeDual, remote, bytes, &mut rng, now_ms)
+            .observe_authenticated_remote(
+                &Suite::PostLatticeDual,
+                active_local,
+                remote,
+                bytes,
+                &mut rng,
+                now_ms,
+            )
             .expect("migration trigger")
     }
 
@@ -651,6 +669,70 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn local_only_change_triggers_validation_and_commits_new_exact_path() {
+        let mut validator = validator(ReachRole::Offerer);
+        let new_local = addr("192.0.2.1:5000");
+        let mut rng = TestRng(1);
+
+        // Traffic on the active exact path is accounting-only, even when the
+        // caller reports the exact local tuple explicitly.
+        let quiet = validator
+            .observe_authenticated_remote(
+                &Suite::PostLatticeDual,
+                offerer_addr(),
+                joiner_addr(),
+                100,
+                &mut rng,
+                0,
+            )
+            .expect("active exact-path traffic");
+        assert!(quiet.is_empty());
+
+        // The host migrated its own socket: authenticated peer traffic now
+        // arrives on a new local destination with the remote tuple unchanged.
+        let actions = validator
+            .observe_authenticated_remote(
+                &Suite::PostLatticeDual,
+                new_local,
+                joiner_addr(),
+                100,
+                &mut rng,
+                10,
+            )
+            .expect("local-only migration trigger");
+        let MigrationAction::SendProbe {
+            kind,
+            transaction,
+            identifier,
+            local,
+            remote,
+        } = actions[0]
+        else {
+            panic!("local-only change must trigger a migration challenge")
+        };
+        assert_eq!(kind, PathProbeKind::Challenge);
+        assert_eq!(local, new_local);
+        assert_eq!(remote, joiner_addr());
+
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: identifier,
+        };
+        let committed = validator.on_probe(&response, new_local, joiner_addr(), 100);
+        assert!(matches!(
+            committed[0],
+            MigrationAction::MigrationSucceeded {
+                epoch: 1,
+                port_only: false,
+                ..
+            }
+        ));
+        assert_eq!(validator.active_endpoints(), (new_local, joiner_addr()));
+        assert_eq!(validator.active_epoch(), 1);
     }
 
     #[test]
