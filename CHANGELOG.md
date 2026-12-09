@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Reach consent-probe telemetry: challenges sent, responses received, retired unanswered probes, and RFC 6298-style probe RTT estimates, exposed separately from control-plane path status.
+- Reach consent-probe telemetry: challenges sent, responses received, retired unanswered probes, and RFC 6298-style probe RTT estimates, exposed separately from control-plane path status and surfaced in the reference demo.
 - Tunnel validated-endpoint commits now carry the exact local socket, and delivery-window measurements reset on non-port-only validated migration while cumulative peer counters are preserved.
 
 ### Changed — Reach hardening

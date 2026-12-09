@@ -763,6 +763,24 @@ impl<'a> Session<'a> {
                      {} payloads delivered after roaming",
                     self.delivered_total, self.migrations, self.delivered_after_migration
                 ));
+                if let Some(stats) = self.device.stats(self.peer) {
+                    let probe = self.path.probe_stats();
+                    let rtt = probe
+                        .smoothed_rtt_ms
+                        .map(|ms| format!("{ms} ms"))
+                        .unwrap_or_else(|| "none".into());
+                    self.say(format!(
+                        "telemetry: {} tx / {} rx bytes, delivery window {} sent / {} opened, \
+                         consent probes {} sent / {} answered / {} retired, smoothed probe RTT {rtt}",
+                        stats.tx_bytes,
+                        stats.rx_bytes,
+                        stats.window_sent,
+                        stats.window_received,
+                        probe.challenges_sent,
+                        probe.responses_received,
+                        probe.retired_unanswered,
+                    ));
+                }
                 return Ok(());
             }
 
