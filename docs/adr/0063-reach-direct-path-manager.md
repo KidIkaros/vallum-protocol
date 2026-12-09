@@ -1,4 +1,4 @@
-# ADR-0063: Reach direct-path manager and the MOOR relay boundary
+# ADR-0063: Reach direct-path manager and the external indirection boundary
 
 **Date**: 2026-12-08
 **Status**: agent default — pending operator ratification
@@ -14,7 +14,7 @@ Reach currently exchanges endpoint candidates during pairing but does not yet de
 
 The first evidence pass initially framed relaying as correctness infrastructure that Vallum should eventually provide. Online comparison with Tailscale, ZeroTier, NetBird, TURN, MASQUE, QUIC, ICE, and WireGuard refined that evidence but also exposed a boundary error: production mesh systems that race relay-first connectivity operate their own relay infrastructure. Vallum should not grow such infrastructure accidentally.
 
-The operator boundary is explicit: **MOOR is the local post-RSA ecosystem's relay, indirection, anonymity, and censorship-resistant transport layer. Vallum is the direct authenticated-connectivity protocol.** MOOR demonstrates that production relaying is a specialized system involving consensus or directory trust, relay identities, abuse resistance, resource accounting, flow control, padding, exit policy, operator exposure, and traffic-analysis considerations. A small opaque relay embedded in Vallum would either be unsafe or slowly reinvent MOOR badly.
+The operator boundary is explicit: **Vallum is the direct authenticated-connectivity protocol. Relaying and indirection are outside the Vallum protocol boundary.** Production relaying is a specialized system involving relay identities, abuse resistance, resource accounting, flow control, operator exposure, and traffic-analysis considerations. A small opaque relay embedded in Vallum would either be unsafe or slowly become an unaccountable relay system.
 
 This boundary does not remove the need for Reach path management. Many Vallum consumers will be ordinary direct-connectivity applications: device synchronization, file transfer, administrative access, private overlay links, or the VPN product. Those uses need the best possible direct-path behavior and an honest answer when no direct path exists.
 
@@ -22,7 +22,7 @@ This boundary does not remove the need for Reach path management. Many Vallum co
 
 1. **Reach owns direct-path management only.** Vallum candidates represent endpoints where the peer itself may be reached. They are not relay allocations, application-level forwarding nodes, onion routes, or promises of external indirection.
 
-2. **Vallum does not standardize or operate a general data-plane relay network.** MOOR is the ecosystem layer for relayed, anonymous, or censorship-resistant connectivity. If a host application composes Vallum with MOOR, that composition is an explicit application/deployment mode with its own threat model and performance statement. It must not be represented as validated direct connectivity.
+2. **Vallum does not standardize or operate a general data-plane relay network.** Relayed, anonymous, censorship-resistant, or otherwise indirect connectivity is outside the Vallum protocol boundary. If a host application composes Vallum with an external indirection system, that composition is an explicit application/deployment mode with its own threat model and performance statement. It must not be represented as validated direct connectivity.
 
 3. **Relay-shaped Reach wire/API surface must not harden accidentally.** `VRR1`, `relay_token`, and `relay_hint` are incompatible with this boundary if interpreted as a production Vallum relay commitment. They are removed from the Reach core rather than externalized: Vallum does not carry a half-specified relay format forward as a compatibility obligation. Because this removes trailing bytes from the encrypted offerer payload, the exchange is explicitly re-versioned as `VRC3`; `VRC2` frames are rejected at the public frame boundary rather than compatibility-parsed. The CPace + hybrid-KEM structure is retained, with Reach transcript/key-schedule labels re-domained as `v3` so the current wire/key schedule is unambiguous.
 
@@ -43,7 +43,7 @@ This boundary does not remove the need for Reach path management. Many Vallum co
 
 7. **Consent freshness is separate from NAT keepalive.** A one-way keepalive can maintain NAT state but cannot prove peer liveness or continuing willingness to receive traffic. The path manager must include request/response freshness on the active direct path; loss of freshness must downgrade or invalidate that path according to explicit policy.
 
-8. **Direct failure is a valid protocol outcome.** If no direct candidate pair validates, Reach must report that result explicitly. The core protocol must not silently fall back to an external relay, TCP carrier, MOOR, or application-level forwarding path. Host applications may choose those modes, but they are separate policy decisions.
+8. **Direct failure is a valid protocol outcome.** If no direct candidate pair validates, Reach must report that result explicitly. The core protocol must not silently fall back to an external relay, TCP carrier, external indirection, or application-level forwarding path. Host applications may choose those modes, but they are separate policy decisions.
 
 9. **Aggressive symmetric-NAT prediction is out of scope for the initial design.** Port-prediction, birthday-paradox probing, and large socket fanout techniques are provider-specific, measurement-dependent, and potentially antisocial. They must not become default Vallum behavior.
 
@@ -55,7 +55,7 @@ This boundary does not remove the need for Reach path management. Many Vallum co
 
 - **Pros:** can improve connectivity in hard-NAT cases; superficially small wire surface.
 - **Cons:** real relaying requires allocation binding, exact source validation, expiry, rate limits, anti-amplification behavior, resource accounting, abuse handling, operator posture, and metadata analysis. A half-relay creates risk without delivering production reliability.
-- **Why not:** MOOR already exists for relaying/indirection, and the operator boundary explicitly assigns that problem outside Vallum.
+- **Why not:** relaying is explicitly outside Vallum's protocol scope, and a half-specified relay would create security and operations obligations Vallum does not intend to satisfy.
 
 ### Copy production relay-first mesh architecture wholesale
 
@@ -81,7 +81,7 @@ This boundary does not remove the need for Reach path management. Many Vallum co
 
 - Vallum remains a small auditable direct-connectivity protocol rather than expanding into relay operations.
 - P2P and non-VPN consumers can depend on Reach without inheriting VPN-specific or relay-specific assumptions.
-- Direct-path failure becomes explicit and composable: applications can choose public endpoints, port forwarding, TCP carriage, application forwarding, or MOOR composition.
+- Direct-path failure becomes explicit and composable: applications can choose public endpoints, port forwarding, TCP carriage, application forwarding, or explicitly external indirection.
 - Endpoint roaming gains a concrete security boundary instead of relying on unauthenticated outer source addresses.
 - NAT traversal design is based on candidate pairs and authenticated probes rather than one-shot punching.
 
@@ -94,7 +94,7 @@ This boundary does not remove the need for Reach path management. Many Vallum co
 
 ### Risks
 
-- Applications may misuse explicit failure as a cue to implement insecure ad-hoc relays. Mitigation: document MOOR/application-overlay boundaries and fail with structured reasons rather than opaque failure.
+- Applications may misuse explicit failure as a cue to implement insecure ad-hoc relays. Mitigation: document the external-indirection/application-overlay boundary and fail with structured reasons rather than opaque failure.
 - Overly conservative migration validation may interrupt mobile connectivity. Mitigation: permit provisional limited traffic within anti-amplification budgets while validation is outstanding, and preserve validated old paths until a new path is selected.
 - NAT measurements are old, regionally uneven, and unit-inconsistent. Mitigation: implement measurement hooks and do not hard-code universal success ratios.
 
@@ -106,7 +106,6 @@ This boundary does not remove the need for Reach path management. Many Vallum co
 - RFC 8085 / RFC 9308: UDP application responsibilities and small but real UDP-blocking population.
 - WireGuard implementation-security analysis: authenticated packet contents do not authenticate rewritten outer source addresses.
 - Tailscale/ZeroTier/NetBird operational evidence: relay-first racing belongs to systems that operate relay infrastructure.
-- MOOR: local evidence that real relaying is a specialized anonymity/indirection system with substantial abuse, flow-control, metadata, and operator consequences.
 
 ## Validation expectations
 
@@ -119,4 +118,4 @@ Implementation of this ADR is not complete until the protocol has:
 - explicit no-direct-path failure tests;
 - static-endpoint roaming policy tests;
 - fuzz coverage for candidate/probe wire decoding;
-- documentation that distinguishes direct failure, TCP-carrier fallback, application forwarding, and MOOR composition.
+- documentation that distinguishes direct failure, TCP-carrier fallback, application forwarding, and external indirection.

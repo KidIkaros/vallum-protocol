@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-08
 **Status**: agent default — pending operator ratification
-**Deciders**: agent; operator instruction in-session to improve the protocol using the MOOR boundary
+**Deciders**: agent; operator instruction in-session to improve the protocol within the direct-connectivity boundary
 **Builds on**: [ADR-0063](0063-reach-direct-path-manager.md)
 **Design memo**: [Reach path-validation design memo](../design/reach-path-validation.md)
 
@@ -198,7 +198,7 @@ One socket may cover multiple local addresses on some platforms, but portable so
 - Initial validation, nomination, freshness, and migration become separate testable state machines rather than implicit punching behavior.
 - Endpoint migration gains QUIC-like protection while initial candidate validation retains ICE-like exactness.
 - `vallum-tunnel` can evolve away from passive endpoint poisoning without violating its sans-IO architecture.
-- Direct-path failure remains explicit and composable with application-level forwarding or MOOR rather than hidden inside Vallum.
+- Direct-path failure remains explicit and composable with application-level forwarding or external indirection rather than hidden inside Vallum.
 
 ### Negative
 
