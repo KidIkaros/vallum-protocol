@@ -340,6 +340,24 @@ impl PathChecklist {
         None
     }
 
+    /// Mark one pair failed because local policy cannot or must not probe it further.
+    ///
+    /// This is intended for host/driver security policy such as probe-budget
+    /// exhaustion. It does not signal failure to the peer; outstanding local
+    /// transactions for the pair are simply abandoned.
+    pub fn fail_pair(&mut self, pair: usize) {
+        if pair >= self.pairs.len() {
+            return;
+        }
+        self.outstanding.retain(|item| item.pair != pair);
+        self.states[pair] = PairState::Failed;
+        self.valid[pair] = false;
+        self.triggered_pending[pair] = false;
+        if self.nomination_pending_controlled == Some(pair) {
+            self.nomination_pending_controlled = None;
+        }
+    }
+
     /// High-level checklist status.
     pub fn status(&self) -> PathChecklistStatus {
         if let Some(pair) = self.nominated {

@@ -6,8 +6,9 @@
 //! UDP tuple metadata and monotonic time, draws transaction identifiers from a
 //! caller-supplied randomness source, and emits fully encoded probe datagrams
 //! for the host to send. It implements only initial exchanged-candidate path
-//! validation and nomination. Migration validation, consent freshness, and
-//! anti-amplification accounting remain separate path-security slices.
+//! validation and nomination, including initial probe seed budgets and inbound
+//! response rate limits. Migration validation, migration-specific
+//! anti-amplification accounting, and consent freshness remain separate slices.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -20,6 +21,39 @@ use crate::probe::{
     PATH_PROBE_TRANSACTION_LEN,
 };
 use crate::ReachError;
+
+/// Local anti-amplification and probe-response policy for initial validation.
+///
+/// These values are local policy, not wire consensus constants. The defaults
+/// implement ADR-0064's initial validation-session budgets: unvalidated tuples
+/// receive only a small authenticated-exchange seed allowance, while answers
+/// to inbound requests are count- and interval-limited because even same-size
+/// responses can be reflected toward victim tuples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeSecurityPolicy {
+    /// Seed bytes available for locally initiated challenges to one unvalidated remote tuple.
+    pub initial_seed_bytes_per_tuple: usize,
+    /// Seed bytes available across one whole initial validation session.
+    pub initial_seed_bytes_session: usize,
+    /// Maximum inbound challenge/nomination requests answered for one pair.
+    pub max_answered_requests_per_pair: usize,
+    /// Maximum inbound challenge/nomination requests answered in one session.
+    pub max_answered_requests_session: usize,
+    /// Minimum spacing between answered requests on one pair.
+    pub min_answered_request_interval_ms: u64,
+}
+
+impl Default for ProbeSecurityPolicy {
+    fn default() -> Self {
+        Self {
+            initial_seed_bytes_per_tuple: 552,
+            initial_seed_bytes_session: 16_384,
+            max_answered_requests_per_pair: 8,
+            max_answered_requests_session: 128,
+            min_answered_request_interval_ms: 20,
+        }
+    }
+}
 
 /// Action emitted by the sans-IO probe driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +73,20 @@ pub enum PathDriverAction {
         remote: SocketAddr,
         /// Fixed-size wire datagram.
         bytes: [u8; PATH_PROBE_LEN],
+    },
+    /// A locally initiated probe was not emitted because the initial validation seed budget is exhausted.
+    ///
+    /// The affected pair is failed closed so budget exhaustion cannot leave the
+    /// checklist waiting forever.
+    ProbeSuppressed {
+        /// Candidate-pair index.
+        pair: usize,
+        /// Probe kind that was suppressed.
+        kind: PathProbeKind,
+        /// Local socket address/base that would have been used.
+        local: SocketAddr,
+        /// Remote destination whose seed budget was insufficient.
+        remote: SocketAddr,
     },
     /// One candidate pair has been nominated and may carry ordinary traffic.
     Selected {
@@ -62,6 +110,12 @@ pub struct PathProbeDriver<'a> {
     suite: &'a dyn CryptoSuite,
     path_key: &'a [u8; 32],
     checklist: PathChecklist,
+    security_policy: ProbeSecurityPolicy,
+    seed_sent_total: usize,
+    seed_sent_by_tuple: Vec<(SocketAddr, usize)>,
+    answered_requests_total: usize,
+    answered_requests_per_pair: Vec<usize>,
+    answered_last_ms_per_pair: Vec<Option<u64>>,
     announced_terminal: Option<PathChecklistStatus>,
 }
 
@@ -77,6 +131,24 @@ impl<'a> PathProbeDriver<'a> {
         path_key: &'a [u8; 32],
         checklist: PathChecklist,
     ) -> Result<Self, ReachError> {
+        Self::with_policy(suite, path_key, checklist, ProbeSecurityPolicy::default())
+    }
+
+    /// Construct a driver with explicit local probe-security policy.
+    pub fn with_policy(
+        suite: &'a dyn CryptoSuite,
+        path_key: &'a [u8; 32],
+        checklist: PathChecklist,
+        security_policy: ProbeSecurityPolicy,
+    ) -> Result<Self, ReachError> {
+        if security_policy.initial_seed_bytes_per_tuple == 0
+            || security_policy.initial_seed_bytes_session == 0
+            || security_policy.max_answered_requests_per_pair == 0
+            || security_policy.max_answered_requests_session == 0
+            || security_policy.min_answered_request_interval_ms == 0
+        {
+            return Err(ReachError::WireFormat("invalid probe security policy"));
+        }
         for pair in 0..checklist.pair_count() {
             let candidate_pair = checklist
                 .pair(pair)
@@ -86,10 +158,17 @@ impl<'a> PathProbeDriver<'a> {
                 return Err(ReachError::WireFormat("checklist pair id mismatch"));
             }
         }
+        let pair_count = checklist.pair_count();
         Ok(Self {
             suite,
             path_key,
             checklist,
+            security_policy,
+            seed_sent_total: 0,
+            seed_sent_by_tuple: Vec::new(),
+            answered_requests_total: 0,
+            answered_requests_per_pair: vec![0; pair_count],
+            answered_last_ms_per_pair: vec![None; pair_count],
             announced_terminal: None,
         })
     }
@@ -158,6 +237,13 @@ impl<'a> PathProbeDriver<'a> {
         else {
             return Ok(out);
         };
+        if matches!(
+            probe.kind,
+            PathProbeKind::Challenge | PathProbeKind::Nomination
+        ) && !self.admit_inbound_request(&probe.pair_id, now_ms)
+        {
+            return Ok(out);
+        }
         let actions = self.checklist.on_probe(&probe, local, remote, now_ms);
         self.encode_actions(actions, &mut out)?;
         self.drive(rng, now_ms, &mut out)?;
@@ -201,6 +287,10 @@ impl<'a> PathProbeDriver<'a> {
         now_ms: u64,
         out: &mut Vec<PathDriverAction>,
     ) -> Result<(), ReachError> {
+        if self.seed_required(pair, kind) && !self.seed_available(pair) {
+            self.suppress_probe(pair, kind, out);
+            return Ok(());
+        }
         let mut transaction = [0u8; PATH_PROBE_TRANSACTION_LEN];
         rng.fill(&mut transaction);
         let actions = self
@@ -210,7 +300,7 @@ impl<'a> PathProbeDriver<'a> {
     }
 
     fn encode_actions(
-        &self,
+        &mut self,
         actions: Vec<PathAction>,
         out: &mut Vec<PathDriverAction>,
     ) -> Result<(), ReachError> {
@@ -223,17 +313,24 @@ impl<'a> PathProbeDriver<'a> {
                     local,
                     remote,
                 } => {
-                    let candidate_pair = self
+                    let candidate_pair = *self
                         .checklist
                         .pair(pair)
                         .ok_or(ReachError::WireFormat("checklist action pair missing"))?;
+                    if self.seed_required(pair, kind) {
+                        if !self.seed_available(pair) {
+                            self.suppress_probe(pair, kind, out);
+                            continue;
+                        }
+                        self.charge_seed(pair);
+                    }
                     let bytes = encode_path_probe(
                         self.suite,
                         self.path_key,
                         self.checklist.role(),
                         kind,
                         &transaction,
-                        candidate_pair,
+                        &candidate_pair,
                     )?;
                     out.push(PathDriverAction::SendProbe {
                         pair,
@@ -252,6 +349,84 @@ impl<'a> PathProbeDriver<'a> {
             }
         }
         Ok(())
+    }
+
+    fn admit_inbound_request(&mut self, pair_id: &[u8; 16], now_ms: u64) -> bool {
+        let Some(pair) = (0..self.checklist.pair_count())
+            .find(|&pair| self.checklist.pair_id(pair) == Some(pair_id))
+        else {
+            return true;
+        };
+        if self.answered_requests_per_pair[pair]
+            >= self.security_policy.max_answered_requests_per_pair
+            || self.answered_requests_total >= self.security_policy.max_answered_requests_session
+        {
+            return false;
+        }
+        let ready = self.answered_last_ms_per_pair[pair].map_or(0, |last| {
+            last.saturating_add(self.security_policy.min_answered_request_interval_ms)
+        });
+        if ready > now_ms {
+            return false;
+        }
+        self.answered_requests_per_pair[pair] += 1;
+        self.answered_requests_total += 1;
+        self.answered_last_ms_per_pair[pair] = Some(now_ms);
+        true
+    }
+
+    fn seed_required(&self, pair: usize, kind: PathProbeKind) -> bool {
+        kind == PathProbeKind::Challenge && !self.checklist.valid()[pair]
+    }
+
+    fn seed_sent_tuple(&self, remote: SocketAddr) -> usize {
+        self.seed_sent_by_tuple
+            .iter()
+            .find(|(tuple, _)| *tuple == remote)
+            .map_or(0, |(_, sent)| *sent)
+    }
+
+    fn seed_available(&self, pair: usize) -> bool {
+        let Some((_, remote)) = self.checklist.pair_endpoints(pair) else {
+            return false;
+        };
+        self.seed_sent_tuple(remote).saturating_add(PATH_PROBE_LEN)
+            <= self.security_policy.initial_seed_bytes_per_tuple
+            && self.seed_sent_total.saturating_add(PATH_PROBE_LEN)
+                <= self.security_policy.initial_seed_bytes_session
+    }
+
+    fn charge_seed(&mut self, pair: usize) {
+        let Some((_, remote)) = self.checklist.pair_endpoints(pair) else {
+            return;
+        };
+        if let Some((_, sent)) = self
+            .seed_sent_by_tuple
+            .iter_mut()
+            .find(|(tuple, _)| *tuple == remote)
+        {
+            *sent = sent.saturating_add(PATH_PROBE_LEN);
+        } else {
+            self.seed_sent_by_tuple.push((remote, PATH_PROBE_LEN));
+        }
+        self.seed_sent_total = self.seed_sent_total.saturating_add(PATH_PROBE_LEN);
+    }
+
+    fn suppress_probe(
+        &mut self,
+        pair: usize,
+        kind: PathProbeKind,
+        out: &mut Vec<PathDriverAction>,
+    ) {
+        self.checklist.fail_pair(pair);
+        if let Some((local, remote)) = self.checklist.pair_endpoints(pair) {
+            out.push(PathDriverAction::ProbeSuppressed {
+                pair,
+                kind,
+                local,
+                remote,
+            });
+        }
     }
 
     fn emit_terminal(&mut self, out: &mut Vec<PathDriverAction>) {
@@ -284,6 +459,9 @@ impl fmt::Debug for PathProbeDriver<'_> {
             .field("suite", &self.suite.suite_id())
             .field("path_key", &"[REDACTED]")
             .field("checklist", &self.checklist)
+            .field("security_policy", &self.security_policy)
+            .field("seed_sent_total", &self.seed_sent_total)
+            .field("answered_requests_total", &self.answered_requests_total)
             .field("announced_terminal", &self.announced_terminal)
             .finish()
     }
@@ -480,11 +658,21 @@ mod tests {
             let (destination, produced) = match source {
                 Side::Offerer => (
                     Side::Joiner,
-                    deliver(&mut joiner, &action, &mut joiner_rng, step as u64 + 1),
+                    deliver(
+                        &mut joiner,
+                        &action,
+                        &mut joiner_rng,
+                        (step as u64 + 1) * 25,
+                    ),
                 ),
                 Side::Joiner => (
                     Side::Offerer,
-                    deliver(&mut offerer, &action, &mut offerer_rng, step as u64 + 1),
+                    deliver(
+                        &mut offerer,
+                        &action,
+                        &mut offerer_rng,
+                        (step as u64 + 1) * 25,
+                    ),
                 ),
             };
             for produced_action in produced {
@@ -498,6 +686,9 @@ mod tests {
                     },
                     PathDriverAction::NoDirectPath => {
                         panic!("in-memory lossless path must not fail")
+                    }
+                    PathDriverAction::ProbeSuppressed { .. } => {
+                        panic!("lossless in-memory path must not exhaust probe budget")
                     }
                 }
             }
@@ -631,6 +822,86 @@ mod tests {
         )
         .expect("bad identity checklist fixture");
         assert!(PathProbeDriver::new(&suite, &path_key, bad_checklist).is_err());
+    }
+
+    #[test]
+    fn per_tuple_seed_budget_suppresses_excess_retransmission() {
+        let suite = Suite::PostLatticeDual;
+        let path_key = [42u8; 32];
+        let policy = ProbeSecurityPolicy {
+            initial_seed_bytes_per_tuple: PATH_PROBE_LEN,
+            ..ProbeSecurityPolicy::default()
+        };
+        let mut driver = PathProbeDriver::with_policy(
+            &suite,
+            &path_key,
+            checklist(ReachRole::Offerer, &suite),
+            policy,
+        )
+        .expect("test driver");
+        let mut rng = TestRng(1);
+        let first = driver.start(&mut rng, 1_000).expect("driver start");
+        assert!(matches!(
+            first[0],
+            PathDriverAction::SendProbe {
+                kind: PathProbeKind::Challenge,
+                ..
+            }
+        ));
+        let retransmission = driver.poll(&mut rng, 1_500).expect("retransmission poll");
+        assert_eq!(retransmission.len(), 2);
+        assert!(matches!(
+            retransmission[0],
+            PathDriverAction::ProbeSuppressed {
+                kind: PathProbeKind::Challenge,
+                ..
+            }
+        ));
+        assert_eq!(retransmission[1], PathDriverAction::NoDirectPath);
+    }
+
+    #[test]
+    fn answered_request_spacing_is_enforced_per_pair() {
+        let suite = Suite::PostLatticeDual;
+        let path_key = [42u8; 32];
+        let mut driver =
+            PathProbeDriver::new(&suite, &path_key, checklist(ReachRole::Joiner, &suite))
+                .expect("test driver");
+        let mut rng = TestRng(1);
+        let pair = *driver.checklist().pair(0).expect("pair");
+        for (transaction_byte, now, expect_response) in
+            [(1u8, 0u64, true), (2u8, 10u64, false), (3u8, 20u64, true)]
+        {
+            let tx = [transaction_byte; 16];
+            let challenge = encode_path_probe(
+                &suite,
+                &path_key,
+                ReachRole::Offerer,
+                PathProbeKind::Challenge,
+                &tx,
+                &pair,
+            )
+            .expect("encode challenge");
+            let out = driver
+                .on_datagram(
+                    addr("192.0.2.2:4000"),
+                    addr("192.0.2.1:4000"),
+                    &challenge,
+                    &mut rng,
+                    now,
+                )
+                .expect("challenge input");
+            assert_eq!(
+                out.iter().any(|action| matches!(
+                    action,
+                    PathDriverAction::SendProbe {
+                        kind: PathProbeKind::Response,
+                        ..
+                    }
+                )),
+                expect_response
+            );
+        }
     }
 
     #[test]
