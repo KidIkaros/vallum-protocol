@@ -2189,6 +2189,7 @@ dependencies = [
  "vallum-core",
  "vallum-crypto",
  "vallum-crypto-sdk",
+ "vallum-reach",
  "vallum-tunnel",
 ]
 
