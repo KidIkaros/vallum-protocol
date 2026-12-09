@@ -93,6 +93,22 @@ The security-critical wiring lives in `src/peer.rs`:
   local destination of a received datagram. Production multihomed hosts
   need `IP_PKTINFO`/`IPV6_PKTINFO` instead.
 
+## Deployment lesson: firewalls and roaming
+
+Validated roaming can only happen if trigger traffic can *arrive*. Behind a
+default-deny firewall, the first datagram from a peer's new tuple is dropped
+before the tunnel ever sees it — no trigger, no validation, no migration.
+This is not a protocol limitation; it is the same deployment truth as any
+VPN server: **the listening peer's port must be opened in the firewall**,
+exactly like a WireGuard listen port. Established-flow conntrack punching
+covers the peer that sends first, but migration is precisely the moment when
+one side starts sending from a tuple the firewall has never seen.
+
+This was verified live against a production-hardened host (ufw default-deny,
+no per-interface trust): with the offerer on an ephemeral port, migration
+silently never started; bound into the host's firewall-open UDP range, the
+same rebind validated and committed without interrupting traffic.
+
 ## Known demo simplifications
 
 - One local candidate per peer; multi-interface inventory is out of scope.
