@@ -28,6 +28,12 @@ use vallum_protocol::{
 /// Leaving margin below `vallum_protocol::sans_io::core::MAX_DATA_MESSAGE` ensures
 /// the sealed `Data` TLV envelope plus length prefix fits well inside
 /// `vallum_protocol::carrier::stream::MAX_FRAME`.
+pub mod verify;
+
+#[cfg(feature = "origin-crypto")]
+pub use verify::{parse_pin_file, PinFileError};
+pub use verify::{PeerPin, PeerVerifier, PinVerifier};
+
 pub const MAX_STREAM_CHUNK: usize = 14 * 1024;
 
 /// Errors returned by [`VallumStream`] and [`PendingAccept`] operations.
@@ -42,6 +48,9 @@ pub enum StreamError {
     Io(io::Error),
     /// The underlying transport reached EOF mid-handshake or mid-frame.
     UnexpectedEof,
+    /// The peer verifier refused the session: unknown outbound target or
+    /// unadmitted inbound peer hint.
+    VerifierRefused,
 }
 
 impl StreamError {
@@ -58,6 +67,7 @@ impl StreamError {
             },
             Self::Io(_) => "stream.io",
             Self::UnexpectedEof => "stream.unexpected_eof",
+            Self::VerifierRefused => "stream.verifier_refused",
         }
     }
 
@@ -67,7 +77,9 @@ impl StreamError {
             Self::UnexpectedEof => {
                 io::Error::new(io::ErrorKind::UnexpectedEof, Self::UnexpectedEof)
             }
-            other @ (Self::Protocol(_) | Self::Frame(_)) => io::Error::other(other),
+            other @ (Self::Protocol(_) | Self::Frame(_) | Self::VerifierRefused) => {
+                io::Error::other(other)
+            }
         }
     }
 }
@@ -79,6 +91,7 @@ impl fmt::Display for StreamError {
             Self::Frame(err) => fmt::Display::fmt(err, f),
             Self::Io(err) => fmt::Display::fmt(err, f),
             Self::UnexpectedEof => f.write_str("unexpected EOF on vallum stream"),
+            Self::VerifierRefused => f.write_str("peer verifier refused the session"),
         }
     }
 }
@@ -89,7 +102,7 @@ impl std::error::Error for StreamError {
             Self::Protocol(err) => Some(err),
             Self::Frame(err) => Some(err),
             Self::Io(err) => Some(err),
-            Self::UnexpectedEof => None,
+            Self::UnexpectedEof | Self::VerifierRefused => None,
         }
     }
 }

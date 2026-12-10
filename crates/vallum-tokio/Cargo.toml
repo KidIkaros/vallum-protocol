@@ -23,7 +23,7 @@ ml-kem = ["origin-crypto", "vallum-protocol/ml-kem"]
 os-rng = ["vallum-protocol/os-rng"]
 
 [dependencies]
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "net"] }
 vallum-protocol = { path = "../vallum-protocol", default-features = false, features = ["carrier"] }
 
 [dev-dependencies]

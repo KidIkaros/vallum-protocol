@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Peer identity resolution and admission — the trust seam for vallum streams.
+//!
+//! Vallum's handshake cryptographically binds the expected peer identity: a
+//! responder that does not hold the secret matching the pinned `PeerIdentity`
+//! cannot complete the handshake, and an initiator the responder does not know
+//! cannot be decapsulated at all. Verification is therefore inherent — what
+//! remains is the *policy* question of which identities are expected and
+//! admitted. That policy is the seam this module defines.
+//!
+//! v1 ships [`PinVerifier`] — static pinning, the `known_hosts` model for
+//! services. The registry-backed verifier (fleet identity resolution) is
+//! deliberately deferred to the A5 control plane; because the seam is a
+//! trait, it slots in without touching the transport.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+#[cfg(feature = "os-rng")]
+use tokio::net::{TcpStream, ToSocketAddrs};
+use vallum_protocol::sans_io::core::handshake::{peer_hint, PEER_HINT_SIZE};
+use vallum_protocol::{CryptoSuite, PeerIdentity};
+#[cfg(feature = "os-rng")]
+use vallum_protocol::{HandshakeConfig, StaticIdentity};
+
+#[cfg(feature = "os-rng")]
+use crate::{StreamError, VallumStream};
+
+/// Everything needed to expect or admit one peer: its identity and the suite
+/// the pin was made under.
+///
+/// The suite is part of the pin — not a global deployment setting — because
+/// the peer hint is computed over `suite_id ‖ public key`: a pin is only
+/// meaningful for the suite it was computed under, and mixed-suite fleets are
+/// a legitimate migration state.
+#[derive(Clone)]
+pub struct PeerPin {
+    suite: Arc<dyn CryptoSuite>,
+    peer: PeerIdentity,
+}
+
+impl PeerPin {
+    /// Builds a pin from its parts.
+    #[must_use]
+    pub fn new(suite: impl Into<Arc<dyn CryptoSuite>>, peer: PeerIdentity) -> Self {
+        Self {
+            suite: suite.into(),
+            peer,
+        }
+    }
+
+    /// The suite this pin was made under.
+    #[must_use]
+    pub fn suite(&self) -> &Arc<dyn CryptoSuite> {
+        &self.suite
+    }
+
+    /// The pinned peer identity.
+    #[must_use]
+    pub fn peer(&self) -> &PeerIdentity {
+        &self.peer
+    }
+
+    /// The peer hint an initiator presenting this identity produces — the
+    /// accept-side lookup key.
+    #[must_use]
+    pub fn hint(&self) -> [u8; PEER_HINT_SIZE] {
+        peer_hint(self.suite.as_ref(), self.peer.kem())
+    }
+}
+
+impl fmt::Debug for PeerPin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerPin")
+            .field("suite_id", &self.suite.suite_id())
+            .field("peer", &self.peer)
+            .finish()
+    }
+}
+
+/// The trust seam: which peers may we dial, and which peers may dial us.
+///
+/// Both directions are one trait because a pinning table naturally answers
+/// both; registry-backed implementations (A5) may answer them from the same
+/// source of truth as well.
+///
+/// Implementations must be cheap and non-blocking: they are consulted on the
+/// connection path. Resolution that requires I/O belongs behind a cache.
+pub trait PeerVerifier: Send + Sync + fmt::Debug {
+    /// Outbound resolution: the pin expected of the service at `target`,
+    /// or `None` to refuse the dial. `target` is an opaque service name —
+    /// in static deployments typically the host or role name.
+    fn expect(&self, target: &str) -> Option<PeerPin>;
+
+    /// Inbound admission: the pin matching the peer hint decoded from an
+    /// `InitHello`, or `None` to refuse the session. Refusal happens before
+    /// `RespHello` is sent — the initiator learns nothing beyond rejection.
+    fn admit(&self, hint: &[u8; PEER_HINT_SIZE]) -> Option<PeerPin>;
+}
+
+/// Static pinning: the v1 verifier.
+///
+/// Outbound targets are pinned by name; inbound peers are admitted by their
+/// peer hint. The two tables are independent on purpose — a client that only
+/// dials need not admit anyone, a server that only accepts need not pin
+/// targets — but in service-to-service deployments both sides of a peering
+/// are typically configured from the same pin file.
+///
+/// Rotation in v1 is operational, not cryptographic: replace the pin and
+/// restart (or rebuild the verifier behind `Arc` swap). That is the honest
+/// small-fleet answer; lifecycle machinery is A5's explicitly.
+#[derive(Debug, Default)]
+pub struct PinVerifier {
+    targets: HashMap<String, PeerPin>,
+    admitted: HashMap<[u8; PEER_HINT_SIZE], PeerPin>,
+}
+
+impl PinVerifier {
+    /// An empty verifier: refuses everything until pins are added.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pins an outbound target by name.
+    pub fn pin_target(&mut self, target: impl Into<String>, pin: PeerPin) {
+        self.targets.insert(target.into(), pin);
+    }
+
+    /// Admits an inbound peer.
+    pub fn admit_peer(&mut self, pin: PeerPin) {
+        let hint = pin.hint();
+        self.admitted.insert(hint, pin);
+    }
+
+    /// Convenience: the same pin in both directions under `name` — the common
+    /// service-to-service peering shape.
+    pub fn pin_both(&mut self, target: impl Into<String>, pin: PeerPin) {
+        self.pin_target(target, pin.clone());
+        self.admit_peer(pin);
+    }
+}
+
+impl PeerVerifier for PinVerifier {
+    fn expect(&self, target: &str) -> Option<PeerPin> {
+        self.targets.get(target).cloned()
+    }
+
+    fn admit(&self, hint: &[u8; PEER_HINT_SIZE]) -> Option<PeerPin> {
+        self.admitted.get(hint).cloned()
+    }
+}
+
+/// Parses pins from a pin-file: one `name suite_public_line` pair per line.
+///
+/// The line format is whitespace-separated: the target name (or `-` for
+/// admission-only pins), then a `vallum1:` public line. Blank lines and `#`
+/// comments are skipped. This is the v1 configuration surface — deliberately
+/// a flat file, because flat files are what config management already ships.
+#[cfg(feature = "origin-crypto")]
+pub fn parse_pin_file(content: &str) -> Result<PinVerifier, PinFileError> {
+    use vallum_protocol::Suite;
+
+    let mut verifier = PinVerifier::new();
+    for (index, raw) in content.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let name = parts.next().unwrap_or_default();
+        let public_line = parts.next().ok_or(PinFileError::MissingLine(index + 1))?;
+        if parts.next().is_some() {
+            return Err(PinFileError::ExtraFields(index + 1));
+        }
+        let (suite_id, peer) = PeerIdentity::from_public_line(public_line)
+            .map_err(|_| PinFileError::BadPublicLine(index + 1))?;
+        let suite = Suite::from_id(suite_id).map_err(|_| PinFileError::UnknownSuite(index + 1))?;
+        let pin = PeerPin::new(suite, peer);
+        if name == "-" {
+            verifier.admit_peer(pin);
+        } else {
+            verifier.pin_both(name, pin);
+        }
+    }
+    Ok(verifier)
+}
+
+/// Errors parsing a pin file, with 1-based line numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinFileError {
+    /// A line had a name but no public line.
+    MissingLine(usize),
+    /// A line had more than two fields.
+    ExtraFields(usize),
+    /// The public line did not parse.
+    BadPublicLine(usize),
+    /// The public line named a suite this build does not support.
+    UnknownSuite(usize),
+}
+
+impl fmt::Display for PinFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingLine(line) => write!(f, "pin file line {line}: missing public line"),
+            Self::ExtraFields(line) => write!(f, "pin file line {line}: unexpected extra fields"),
+            Self::BadPublicLine(line) => write!(f, "pin file line {line}: invalid public line"),
+            Self::UnknownSuite(line) => write!(f, "pin file line {line}: unknown suite"),
+        }
+    }
+}
+
+impl std::error::Error for PinFileError {}
+
+/// Dials a vallum-secured TCP connection to the service named `target`.
+///
+/// The verifier resolves `target` to a pin — suite and expected peer identity
+/// — and the handshake cryptographically enforces it: a responder not holding
+/// the pinned secret cannot complete the session. There is no anonymous or
+/// unverified mode; refusing unknown targets is the verifier's whole job.
+///
+/// # Errors
+///
+/// Returns [`StreamError::VerifierRefused`] when the verifier has no pin for
+/// `target`, [`StreamError::Io`] when the TCP connect fails, and the usual
+/// handshake/framing errors otherwise.
+#[cfg(feature = "os-rng")]
+pub async fn dial(
+    addr: impl ToSocketAddrs,
+    target: &str,
+    local: &StaticIdentity,
+    verifier: &dyn PeerVerifier,
+) -> Result<VallumStream<TcpStream>, StreamError> {
+    let pin = verifier
+        .expect(target)
+        .ok_or(StreamError::VerifierRefused)?;
+    let tcp = TcpStream::connect(addr).await.map_err(StreamError::Io)?;
+    let config = HandshakeConfig::new(Arc::clone(pin.suite()), local, pin.peer());
+    VallumStream::connect(tcp, config).await
+}
+
+/// Accepts one vallum-secured TCP connection, admitting by verifier.
+///
+/// `suite` is the deployment suite used to decrypt the incoming `InitHello`;
+/// an initiator speaking a different suite fails before admission is even
+/// consulted. The peer hint is then looked up in the verifier: unknown peers
+/// are refused before `RespHello` is sent and learn nothing beyond rejection.
+/// Because the hint is computed over `suite_id ‖ public key`, an admitted pin
+/// structurally agrees with the suite the initiator actually used — no
+/// separate suite negotiation check is needed.
+///
+/// The accept loop itself is caller-owned: `TcpListener::accept` in a loop,
+/// spawn per connection, hand each socket here.
+///
+/// # Errors
+///
+/// Returns [`StreamError::VerifierRefused`] for unadmitted peers, and the
+/// usual handshake/framing/I/O errors otherwise.
+#[cfg(feature = "os-rng")]
+pub async fn accept(
+    tcp: TcpStream,
+    suite: &dyn CryptoSuite,
+    local: &StaticIdentity,
+    verifier: &dyn PeerVerifier,
+) -> Result<VallumStream<TcpStream>, StreamError> {
+    let pending = VallumStream::identify(tcp, suite, local).await?;
+    let pin = verifier
+        .admit(pending.info().peer_hint())
+        .ok_or(StreamError::VerifierRefused)?;
+    let config = HandshakeConfig::new(Arc::clone(pin.suite()), local, pin.peer());
+    pending.accept(config).await
+}
