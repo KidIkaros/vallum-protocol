@@ -262,8 +262,21 @@ impl Device {
         let effects = self.peers[index]
             .shaper
             .handle(ShapingEvent::NormalSent, draw);
-        self.seal_and_send(index, payload, pad_target(&effects), clock, out);
+        let sealed = self.seal_and_send(index, payload, pad_target(&effects), clock, out);
         self.apply_effects(index, effects, clock, out);
+
+        // Usage-limit enforcement (ADR-0067): the byte and message axes only
+        // exist if the data path acts on them. `start_handshake` dedupes
+        // against in-flight handshakes, so once the rekey fires the per-packet
+        // cost until it lands is one cheap branch.
+        if sealed
+            && self.peers[index]
+                .session
+                .as_ref()
+                .is_some_and(|session| session.needs_rekey())
+        {
+            self.start_handshake(index, None, clock, rng, out);
+        }
     }
 
     /// Send an empty data packet.
