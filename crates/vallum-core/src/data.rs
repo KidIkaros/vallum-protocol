@@ -83,6 +83,39 @@ pub const REKEY_AFTER_MESSAGES: u64 = 1 << 48;
 /// still has room to keep talking while one is in flight.
 pub const REJECT_AFTER_MESSAGES: u64 = 1 << 49;
 
+/// Plaintext volume under one directional epoch key at which the session asks
+/// for a rekey: 4 GiB.
+///
+/// This axis is not a cryptographic-exhaustion bound — the message-count and
+/// time disciplines bind long before Poly1305 wear becomes measurable at these
+/// volumes. It is an **exposure-granularity** bound: within an epoch the
+/// directional key is fixed (there is no chain), so everything sealed in an
+/// epoch is one key's exposure unit. Time-only sizing means the exposure per
+/// key compromise scales with throughput — backwards. At 4 GiB the bound is
+/// inert at interactive rates (the 120 s timer fires first) and binding at
+/// service-transport rates: at 1 GiB/s the epoch rolls every ~4 s, costing a
+/// ~21 ms tri-hybrid handshake — under 1% overhead — while capping per-key
+/// exposure uniformly regardless of rate. Discipline adopted from
+/// origin-channel's `AeadUsageTracker` and reshaped for the epoch axis: here
+/// the rekey IS the enforcement, so no emergency path is needed.
+pub const REKEY_AFTER_BYTES: u64 = 4 << 30;
+
+/// Twice [`REKEY_AFTER_BYTES`], mirroring the message-count discipline: a peer
+/// that ignores the rekey request is hard-stopped rather than allowed to
+/// stretch the exposure unit without bound.
+pub const REJECT_AFTER_BYTES: u64 = 8 << 30;
+
+/// The rekey predicate, factored pure so the boundary logic is testable at
+/// the real constants without pumping gibibytes through the AEAD.
+pub(crate) fn rekey_needed(counter: u64, bytes: u64) -> bool {
+    counter >= REKEY_AFTER_MESSAGES || bytes >= REKEY_AFTER_BYTES
+}
+
+/// The hard-stop predicate, same factoring.
+pub(crate) fn reject_required(counter: u64, bytes: u64) -> bool {
+    counter >= REJECT_AFTER_MESSAGES || bytes >= REJECT_AFTER_BYTES
+}
+
 /// Bytes of length prefix at the front of every sealed payload.
 ///
 /// See the module docs: the prefix is inside the AEAD, and the padding after the
@@ -99,6 +132,10 @@ pub struct Sender {
     key: DirectionalKey,
     epoch: u64,
     counter: u64,
+    /// Plaintext bytes sealed under this epoch's directional key — the
+    /// exposure-unit measure. A fresh epoch constructs a fresh `Sender`, so
+    /// the counter resets exactly when the key does.
+    bytes: u64,
 }
 
 impl Sender {
@@ -124,7 +161,13 @@ impl Sender {
     /// opportunity.
     #[must_use]
     pub fn needs_rekey(&self) -> bool {
-        self.counter >= REKEY_AFTER_MESSAGES
+        rekey_needed(self.counter, self.bytes)
+    }
+
+    /// Plaintext bytes sealed so far under this epoch's directional key.
+    #[must_use]
+    pub fn bytes_sealed(&self) -> u64 {
+        self.bytes
     }
 
     /// Seal one transport packet.
@@ -178,7 +221,7 @@ impl Sender {
                 target,
             });
         }
-        if self.counter >= REJECT_AFTER_MESSAGES {
+        if reject_required(self.counter, self.bytes) {
             return Err(DataError::CounterExhausted {
                 counter: self.counter,
             });
@@ -208,7 +251,9 @@ impl Sender {
 
         // Only on success: a failed seal must not burn a counter value, or a
         // caller retrying in a loop would advance to the ceiling for nothing.
+        // The byte account follows the same rule for the same reason.
         self.counter += 1;
+        self.bytes = self.bytes.saturating_add(plaintext.len() as u64);
         Ok(packet)
     }
 
@@ -408,6 +453,7 @@ pub fn establish_epoch<S: CryptoSuite + ?Sized>(
             key: sending,
             epoch,
             counter: 0,
+            bytes: 0,
         },
         Receiver {
             suite_id,
@@ -460,3 +506,28 @@ fn nonce(prefix: &[u8; NONCE_PREFIX_SIZE], counter: u64) -> [u8; NONCE_SIZE] {
 // `copy_from_slice` above would panic rather than silently truncate.
 const _: () = assert!(NONCE_PREFIX_SIZE + COUNTER_SIZE == NONCE_SIZE);
 const _: () = assert!(DATA_KEY_SIZE == 32);
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn rekey_predicate_boundary_logic() {
+        assert!(!rekey_needed(REKEY_AFTER_MESSAGES - 1, 0));
+        assert!(rekey_needed(REKEY_AFTER_MESSAGES, 0));
+        assert!(!rekey_needed(0, REKEY_AFTER_BYTES - 1));
+        assert!(rekey_needed(0, REKEY_AFTER_BYTES));
+        assert!(rekey_needed(REKEY_AFTER_MESSAGES, REKEY_AFTER_BYTES));
+        assert!(!rekey_needed(1, 1));
+    }
+
+    #[test]
+    fn reject_predicate_boundary_logic() {
+        assert!(!reject_required(REJECT_AFTER_MESSAGES - 1, 0));
+        assert!(reject_required(REJECT_AFTER_MESSAGES, 0));
+        assert!(!reject_required(0, REJECT_AFTER_BYTES - 1));
+        assert!(reject_required(0, REJECT_AFTER_BYTES));
+        assert!(REKEY_AFTER_BYTES < REJECT_AFTER_BYTES);
+        assert!(REJECT_AFTER_BYTES == 2 * REKEY_AFTER_BYTES);
+    }
+}
