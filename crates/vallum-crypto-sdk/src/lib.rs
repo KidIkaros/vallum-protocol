@@ -17,8 +17,8 @@
 //! | `0x0002` | X25519 + ML-KEM-768 | no |
 //! | `0x0003` | X25519 + sntrup761 + ML-KEM-768 | legacy floor |
 //! | `0x0004` | X25519 + sntrup761 + HQC-128 | no |
-//! | `0x0006` | X25519 + sntrup761 + HQC-128, dual-KDF combiner | **preferred** |
-//! | `0x0007` | decaf448 + sntrup761 + HQC-128, dual-KDF combiner, Ed448+Falcon-1024 | opt-in (~224-bit classical) |
+//! | `0x0006` | X25519 + sntrup761 + HQC-128, dual-KDF combiner | no |
+//! | `0x0007` | decaf448 + sntrup761 + HQC-128, dual-KDF combiner, Ed448+Falcon-1024 | **preferred** (~224-bit classical) |
 //!
 //! ## Mapping table (SDK → suite leg)
 //!
@@ -101,10 +101,10 @@ const SIGN_DOMAIN: &str = "vallum/identity/v1";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Suite {
-    /// `0x0007` — `decaf448 + sntrup761 + HQC-128` (dual-KDF) + `Ed448 + Falcon-1024` signatures.
+    /// `0x0007` — `decaf448 + sntrup761 + HQC-128` (dual-KDF) + `Ed448 + Falcon-1024` signatures (**preferred**, ADR-0066).
     #[cfg(feature = "hqc")]
     PostLatticeDecaf448Dual,
-    /// `0x0006` — `X25519 + sntrup761 + HQC-128` with dual-KDF combiner (**preferred**).
+    /// `0x0006` — `X25519 + sntrup761 + HQC-128` with dual-KDF combiner.
     #[cfg(feature = "hqc")]
     PostLatticeDual,
     /// `0x0004` — `X25519 + sntrup761 + HQC-128`.
@@ -122,11 +122,17 @@ pub enum Suite {
 
 impl Suite {
     /// Returns the preferred suite enabled by the current feature flags.
+    ///
+    /// Re-weighted to `0x0007` per ADR-0066 (2026-12-10): under the December
+    /// ECC classical-weakening evidence, exposure is graduated by curve size,
+    /// and the `decaf448` leg (~224-bit class) sits outside it while X25519
+    /// does not. Reversible incident-driven re-weighting, not a verdict that
+    /// the undisclosed attack is real.
     #[must_use]
     pub const fn preferred() -> Self {
         #[cfg(feature = "hqc")]
         {
-            Self::PostLatticeDual
+            Self::PostLatticeDecaf448Dual
         }
         #[cfg(all(not(feature = "hqc"), feature = "ml-kem"))]
         {

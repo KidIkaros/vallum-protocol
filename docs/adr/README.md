@@ -19,3 +19,4 @@ These ADRs govern the **Vallum Protocol** crates and wire contracts preserved wh
 | [ADR-0063](0063-reach-direct-path-manager.md) | Reach direct-path manager and the external indirection boundary |
 | [ADR-0064](0064-reach-path-validation-state-machine.md) | Reach path validation, nomination, and migration state machine |
 | [ADR-0065](0065-tunnel-endpoint-validation-composition.md) | Tunnel endpoint validation composition boundary |
+| [ADR-0066](0066-suite-0x0007-preferred-default.md) | Suite `0x0007` becomes the preferred default (ECC incident re-weighting) |

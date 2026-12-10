@@ -15,7 +15,7 @@ Vallum combines classical, lattice, and code-based cryptography behind a narrow 
 ```rust
 use vallum_protocol::{identity, HandshakeConfig, Initiator, Responder, Suite};
 
-let suite = Suite::preferred(); // 0x0006: X25519 + sntrup761 + HQC-128 (dual-KDF)
+let suite = Suite::preferred(); // 0x0007: decaf448 + sntrup761 + HQC-128 (dual-KDF), ADR-0066
 let alice = identity::generate(&suite)?;
 let bob = identity::generate(&suite)?;
 let alice_pub = alice.to_peer();
@@ -80,8 +80,8 @@ Consumers use the top-level **`vallum-protocol`** crate (facade) or drop down to
 
 | Suite ID | Variant (`vallum_protocol::Suite`) | KEM Legs | Feature Flag | Status |
 |---|---|---|---|---|
-| `0x0007` | `Suite::PostLatticeDecaf448Dual` | `decaf448 + sntrup761 + HQC-128` (dual-KDF) + `Ed448` sigs | `hqc` *(default)* | Opt-in (~224-bit classical) |
-| `0x0006` | `Suite::PostLatticeDual` | `X25519 + sntrup761 + HQC-128` (dual-KDF) | `hqc` *(default)* | **Preferred default** |
+| `0x0007` | `Suite::PostLatticeDecaf448Dual` | `decaf448 + sntrup761 + HQC-128` (dual-KDF) + `Ed448` sigs | `hqc` *(default)* | **Preferred default** (ADR-0066) |
+| `0x0006` | `Suite::PostLatticeDual` | `X25519 + sntrup761 + HQC-128` (dual-KDF) | `hqc` *(default)* | Supported |
 | `0x0004` | `Suite::PostLattice` | `X25519 + sntrup761 + HQC-128` | `hqc` *(default)* | Supported |
 | `0x0003` | `Suite::TriHybrid` | `X25519 + sntrup761 + ML-KEM-768` | `ml-kem` *(default)* | Legacy tri-hybrid floor |
 | `0x0002` | `Suite::X25519MlKem768` | `X25519 + ML-KEM-768` | `ml-kem` *(default)* | Legacy |
