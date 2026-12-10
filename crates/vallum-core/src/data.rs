@@ -507,6 +507,12 @@ fn nonce(prefix: &[u8; NONCE_PREFIX_SIZE], counter: u64) -> [u8; NONCE_SIZE] {
 const _: () = assert!(NONCE_PREFIX_SIZE + COUNTER_SIZE == NONCE_SIZE);
 const _: () = assert!(DATA_KEY_SIZE == 32);
 
+// Constant relationships are compile-time facts, so they are asserted at
+// compile time: a violation fails the build, not just the test suite.
+const _: () = assert!(REKEY_AFTER_BYTES < REJECT_AFTER_BYTES);
+const _: () = assert!(REJECT_AFTER_BYTES == 2 * REKEY_AFTER_BYTES);
+const _: () = assert!(REKEY_AFTER_MESSAGES < REJECT_AFTER_MESSAGES);
+
 #[cfg(test)]
 mod usage_tests {
     use super::*;
@@ -527,7 +533,5 @@ mod usage_tests {
         assert!(reject_required(REJECT_AFTER_MESSAGES, 0));
         assert!(!reject_required(0, REJECT_AFTER_BYTES - 1));
         assert!(reject_required(0, REJECT_AFTER_BYTES));
-        assert!(REKEY_AFTER_BYTES < REJECT_AFTER_BYTES);
-        assert!(REJECT_AFTER_BYTES == 2 * REKEY_AFTER_BYTES);
     }
 }

@@ -70,8 +70,7 @@ mod with_crypto {
         // the TCP connect, the error would be Io, not VerifierRefused.
         let err = dial("127.0.0.1:1", "no-such-service", &alice, &verifier)
             .await
-            .err()
-            .expect("must fail");
+            .expect_err("must fail");
         assert!(
             matches!(err, StreamError::VerifierRefused),
             "expected VerifierRefused, got {err:?}"
@@ -107,7 +106,7 @@ mod with_crypto {
         assert!(client.is_err(), "unadmitted initiator must not complete");
 
         let server_result = server.await.expect("join");
-        let err = server_result.err().expect("server must refuse");
+        let err = server_result.expect_err("server must refuse");
         assert!(
             matches!(err, StreamError::VerifierRefused),
             "expected VerifierRefused, got {err:?}"

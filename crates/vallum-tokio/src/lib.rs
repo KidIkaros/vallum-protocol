@@ -23,17 +23,17 @@ use vallum_protocol::{
     HandshakeConfig, InitHelloInfo, Initiator, Responder, StaticIdentity,
 };
 
-/// Maximum plaintext bytes sealed into a single encrypted frame by [`AsyncWrite`].
-///
-/// Leaving margin below `vallum_protocol::sans_io::core::MAX_DATA_MESSAGE` ensures
-/// the sealed `Data` TLV envelope plus length prefix fits well inside
-/// `vallum_protocol::carrier::stream::MAX_FRAME`.
 pub mod verify;
 
 #[cfg(feature = "origin-crypto")]
 pub use verify::{parse_pin_file, PinFileError};
 pub use verify::{PeerPin, PeerVerifier, PinVerifier};
 
+/// Maximum plaintext bytes sealed into a single encrypted frame by [`AsyncWrite`].
+///
+/// Leaving margin below `vallum_protocol::sans_io::core::MAX_DATA_MESSAGE` ensures
+/// the sealed `Data` TLV envelope plus length prefix fits well inside
+/// `vallum_protocol::carrier::stream::MAX_FRAME`.
 pub const MAX_STREAM_CHUNK: usize = 14 * 1024;
 
 /// Errors returned by [`VallumStream`] and [`PendingAccept`] operations.
