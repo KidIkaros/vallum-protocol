@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
+### Added — A3: usage-limit epoch sizing and the stream trust seam
+
+- **Byte-axis usage limits as the epoch-sizing rule (ADR-0067)**: `vallum-core` senders now account plaintext bytes sealed per epoch key, with `REKEY_AFTER_BYTES = 4 GiB` and `REJECT_AFTER_BYTES = 8 GiB` joining the WireGuard-lineage message-count and time disciplines. Within an epoch the directional key is fixed, so everything sealed in an epoch is one key's exposure unit — time-only sizing let exposure per key compromise scale with throughput. The byte axis is an exposure-granularity bound, not a wear bound: inert at interactive rates, binding at service rates. Design adopted from origin-channel's `AeadUsageTracker` and reshaped for the epoch architecture, where rekeying is continuous rather than an emergency path.
+- **Data-path rekey drive in the tunnel**: after a successful seal, `needs_rekey` now triggers handshake initiation (deduplicated against in-flight handshakes). Previously usage axes were consulted nowhere in the data path — a latent gap while the unreachable message-count axis was the only one, fatal to the byte axis that reaches its bound in seconds at service rates.
+- **`vallum-tokio` peer-verification seam**: `PeerVerifier` trait answering `expect(target)` for outbound resolution and `admit(hint)` for inbound admission, `PinVerifier` static-pinning implementation carrying per-pin suites, `parse_pin_file` flat-file configuration, and `dial`/`accept` one-call verified TCP session establishment. Verification remains structural — a responder not holding the pinned secret cannot complete the handshake; the verifier answers only the policy question of which pins exist. Registry-backed implementations are deliberately deferred to the A5 control plane and slot in without transport changes.
+
 ### Added
 
 - Reach consent-probe telemetry: challenges sent, responses received, retired unanswered probes, and RFC 6298-style probe RTT estimates, exposed separately from control-plane path status and surfaced in the reference demo.
