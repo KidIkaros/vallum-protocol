@@ -16,9 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vallum_protocol::reach::{
     candidate_pair_id, compile_allowed_ips, derive_phrase_slot, epoch_window, generate_phrase,
-    ordered_candidate_pairs, parse_phrase, PathChecklist, PathChecklistStatus, PathDriverAction,
-    PathProbeDriver, ReachCandidate, ReachRole, SelectedPathAction, SelectedPathDriver,
-    PATH_PROBE_LEN,
+    ordered_candidate_pairs, parse_phrase, CandidateEgressPolicy, PathChecklist,
+    PathChecklistStatus, PathDriverAction, PathProbeDriver, ReachCandidate, ReachRole,
+    SelectedPathAction, SelectedPathDriver, PATH_PROBE_LEN,
 };
 use vallum_protocol::tunnel::{Action, Clock, Device, Event, PeerConfig, PeerId};
 use vallum_protocol::{
@@ -52,6 +52,8 @@ pub struct PeerOptions {
     pub phrase: Option<String>,
     /// Copy-paste transport instead of rendezvous.
     pub copy_paste: bool,
+    /// Probe only plausibly global peer candidates (ADR-0070 strict posture).
+    pub strict_egress: bool,
     /// Rebind the data socket this long after establishment.
     pub rebind_ms: Option<u64>,
     /// Overall demo deadline.
@@ -76,6 +78,7 @@ impl PeerOptions {
             rendezvous: args.rendezvous,
             phrase: args.phrase.clone(),
             copy_paste: args.copy_paste,
+            strict_egress: args.strict_egress,
             rebind_ms: args.rebind_ms,
             bench_ms: args.bench_ms,
             label: "peer".to_string(),
@@ -202,6 +205,11 @@ pub fn run(role: PeerRole, options: PeerOptions) -> Result<(), DemoError> {
     );
 
     // ── direct-path validation ──────────────────────────────────
+    let egress_policy = if options.strict_egress {
+        CandidateEgressPolicy::GlobalOnly
+    } else {
+        CandidateEgressPolicy::Allow
+    };
     let (selected_local, selected_remote) = validate_direct_path(
         &suite,
         &mux,
@@ -209,6 +217,7 @@ pub fn run(role: PeerRole, options: PeerOptions) -> Result<(), DemoError> {
         outcome.role,
         &candidates,
         &outcome.peer_candidates,
+        egress_policy,
         &outcome.path_key,
         bound,
         start,
@@ -240,15 +249,26 @@ fn validate_direct_path(
     reach_role: ReachRole,
     own_candidates: &[ReachCandidate],
     peer_candidates: &[ReachCandidate],
+    egress_policy: CandidateEgressPolicy,
     path_key: &[u8; 32],
     bound: SocketAddr,
     start: Instant,
     deadline: Instant,
     rng: &mut dyn Randomness,
 ) -> Result<(SocketAddr, SocketAddr), DemoError> {
+    // ADR-0070: egress scope policy applies to the peer's advertised set at
+    // the ingestion boundary, before any probe destination is derived from
+    // it. Our own candidates are self-configured and never filtered.
+    let peer_candidates = egress_policy.filter(peer_candidates);
+    if peer_candidates.is_empty() {
+        say(
+            label,
+            "egress policy dropped every peer candidate; no direct path is possible",
+        );
+    }
     let (offerer_candidates, joiner_candidates) = match reach_role {
-        ReachRole::Offerer => (own_candidates.to_vec(), peer_candidates.to_vec()),
-        ReachRole::Joiner => (peer_candidates.to_vec(), own_candidates.to_vec()),
+        ReachRole::Offerer => (own_candidates.to_vec(), peer_candidates.clone()),
+        ReachRole::Joiner => (peer_candidates, own_candidates.to_vec()),
     };
     let pairs = ordered_candidate_pairs(&offerer_candidates, &joiner_candidates)
         .map_err(|err| DemoError::new(format!("candidate pairing failed: {err}")))?;

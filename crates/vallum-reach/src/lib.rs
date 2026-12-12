@@ -22,6 +22,7 @@ pub mod checklist;
 pub mod consent_driver;
 pub mod dns;
 pub mod driver;
+pub mod egress;
 pub mod exchange;
 pub mod freshness;
 pub mod mailbox;
@@ -41,6 +42,7 @@ pub use dns::{
     format_dns_txt, parse_dns_txt, public_line_fingerprint, verify_public_line, DnsReachRecord,
 };
 pub use driver::{PathDriverAction, PathProbeDriver};
+pub use egress::CandidateEgressPolicy;
 pub use exchange::{
     ConfirmationSpark, JoinerPayload, OffererPayload, ReachJoiner, ReachOfferer, ReachOutcome,
     UnconfirmedReachOutcome, MAX_PUBLIC_LINE, MAX_REACH_MSG,

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — candidate egress scope policy (ADR-0070 N7)
+
+- **`vallum-reach` `CandidateEgressPolicy`**: the policy surface ADR-0070 deferred now exists as a knob. `Allow` (the default, unchanged) probes any shape-valid peer candidate — correct for the LAN/mesh primary use case; `GlobalOnly` drops private, CGNAT, link-local, unique-local, documentation, benchmarking, discard, and reserved scopes from the peer's advertised candidate set before checklist construction, for internet-facing deployments that do not want authenticated peers steering even bounded, consent-checked probes at internal address space. The filter applies at the ingestion boundary only — never on the wire, never to self-configured local candidates, never to migration tuples learned from authenticated traffic — and a fully filtered set is an honest empty checklist, not an error. The non-global classification follows the IANA special-purpose registries conservatively; the reference host exposes the posture as `vallum-demo --strict-egress`. The default-flip decision the ADR parked is now literally a one-line configuration change.
+
 ### Fixed — code review pass on the v0.5.0 hardening surface
 
 - **`vallum-reach` consent revalidation can no longer be deferred by data-inactive marks**: `ConsentFreshness::set_data_active(false)` previously cleared the pending challenge schedule unconditionally — including during revalidation, where challenges are documented to be independent of `data_active`. A host that marked data inactive after beginning revalidation (or repeatedly, as an idle-sync tick would) silently deferred the only probes that could restore the path. The schedule is now preserved while revalidating; regression coverage pins it.

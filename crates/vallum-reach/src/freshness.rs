@@ -310,6 +310,21 @@ impl ConsentFreshness {
     /// `data_active`; a valid response restores consent and emits
     /// [`ConsentAction::ConsentRestored`]. Returns `false` when consent is
     /// not expired (nothing to revalidate).
+    ///
+    /// # Termination contract
+    ///
+    /// The machine deliberately has no in-machine revalidation timeout:
+    /// freshness state is per exact-path context, so revalidation ends in
+    /// exactly three ways — a valid response restores consent, a migration or
+    /// re-validation rotates the context (rebuilding this machine, which
+    /// discards the revalidation state with it), or the host tears the
+    /// session down. How long to wait before escalating to full path
+    /// validation or teardown is deployment policy — a LAN mesh peer and a
+    /// mobile peer warrant different patience — so the machine does not pick
+    /// a number. The cost of waiting is bounded: one small unpredictable-transaction
+    /// challenge per refresh interval on the dead tuple, and nothing else,
+    /// since ordinary traffic stays paused. Hosts SHOULD bound their patience
+    /// rather than revalidate forever.
     pub fn begin_revalidation(&mut self, now_ms: u64) -> bool {
         self.expire(now_ms);
         if !self.expired {

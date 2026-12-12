@@ -30,6 +30,13 @@ use crate::error::DataError;
 /// high-speed paths: a 256-packet window drops authentic packets under heavy
 /// reorder (multipath, NIC queue steering, aggregation bursts). The bitmap
 /// costs 256 bytes per receiving key.
+///
+/// Edge semantics, precisely: at any time the filter tracks at most 2048
+/// positions — the leading counter plus up to 2047 predecessors. A counter
+/// `c` is too old exactly when `c + 2048 <= next` (one past the highest
+/// counter accepted); counters in `[next - 2047, next)` are in-window
+/// predecessors subject to the duplicate check. This matches WireGuard's
+/// boundary behavior bit for bit, including the slide.
 pub const REPLAY_WINDOW: u64 = 2048;
 
 /// The window as a bitmap of 64-bit words.

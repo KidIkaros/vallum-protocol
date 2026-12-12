@@ -126,7 +126,13 @@ A NAT-rebound receiver generally does not know its new public remote mapping and
 
 The tunnel composition contract is now specified separately in [tunnel/Reach endpoint-validation composition](tunnel-reach-composition.md).
 
+## Candidate egress scope policy (ADR-0070)
+
+Shape validation is wire semantics and invariant: loopback, multicast, broadcast, unspecified, and v4-mapped candidates are always malformed. Scope is deployment policy instead. `CandidateEgressPolicy` in `vallum-reach` is the knob the ADR deferred: `Allow` (the default) probes any shape-valid candidate, which is correct for the LAN/mesh primary use case; `GlobalOnly` drops private, CGNAT, link-local, unique-local, documentation, benchmarking, discard, and reserved scopes from the peer's advertised set before checklist construction. The policy is a filter at the ingestion boundary, never wire behavior: it applies only to the peer's advertised candidates (never to self-configured local candidates, never to migration tuples learned from authenticated traffic), preserves order and provenance, and treats a fully filtered set as an honest empty checklist rather than an error. The non-global classification follows the IANA special-purpose registries conservatively — where forwardability is ambiguous the filter excludes, since a missed candidate costs less than a probe steered at internal space. The reference host exposes the posture as `vallum-demo --strict-egress`.
+
 Per ADR-0068 the echo responder's lifetime count caps (eight per tuple, 32 per session) bound *unvalidated* tuples only. A challenge arriving on the active exact tuple is continuous RFC 7675 consent renewal and is exempt from those count caps, so a healthy path does not expire after a handful of refreshes; the 20-ms spacing and the three-times-received byte budget still bind every echo. A successful migration commit resets the validation-attempt and echo-session budgets, making them burst bounds between successes rather than lifetime caps on a long-lived roaming session.
+
+Revalidation has no in-machine timeout, deliberately: freshness state is per exact-path context, so revalidation ends exactly when a valid response restores consent, when migration or re-validation rotates the context, or when the host tears the session down. The patience budget before escalating to full path validation or teardown is deployment policy, not protocol machinery — the machine's only cost while waiting is one challenge per refresh interval on the paused tuple.
 
 ## Implementation constants now chosen
 

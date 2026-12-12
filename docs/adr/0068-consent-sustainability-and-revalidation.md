@@ -5,6 +5,17 @@
 **Deciders**: operator (ratified in-session); implementation by agent, drafted under operator instruction to harden the protocol against the networking literature
 **Builds on**: [ADR-0064](0064-reach-path-validation-state-machine.md), [ADR-0065](0065-tunnel-endpoint-validation-composition.md)
 
+> **Implementation note (2026-12-12):** two contract points the review pass
+> pinned down. (1) The revalidation challenge schedule is independent of
+> `data_active`: `set_data_active(false)` must not clear it while
+> revalidating, or a host that pauses on expiry — the expected integration —
+> could defer the very probes that restore the path. (2) Revalidation
+> termination is deliberately not machine-bounded: freshness state is per
+> exact-path context, so revalidation ends only on restoration, on context
+> rotation (migration/re-validation), or on host teardown. The patience
+> budget before escalating to full path validation is deployment policy;
+> hosts SHOULD bound it. Neither point changes any mechanism decided here.
+
 ---
 
 ## Context

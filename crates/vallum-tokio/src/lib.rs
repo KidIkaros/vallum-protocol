@@ -552,9 +552,11 @@ async fn read_required_frame<T: AsyncRead + AsyncWrite + Unpin>(
     reader: &mut FrameReader,
     timeout: Option<Duration>,
 ) -> Result<Vec<u8>, StreamError> {
-    // Handshake reads carry an idle deadline so a peer cannot hold connection
-    // state open by dribbling bytes (slowloris). Established-stream reads go
-    // through read_frame directly and may idle indefinitely.
+    // Handshake reads carry a total frame deadline so a peer cannot hold
+    // connection state open by dribbling bytes (slowloris): the timeout wraps
+    // assembly of the whole frame, so dribbling cannot extend it.
+    // Established-stream reads go through read_frame directly and may idle
+    // indefinitely.
     let frame = match timeout {
         Some(limit) => tokio::time::timeout(limit, read_frame(inner, reader))
             .await

@@ -59,6 +59,8 @@ OPTIONS:
   --advertise <addr>   candidate address advertised to the peer
                        (default: the bind address)
   --copy-paste         carry pairing messages manually instead of rendezvous
+  --strict-egress      probe only plausibly global peer candidates, dropping
+                       RFC1918/CGNAT/ULA scopes (internet-facing posture, ADR-0070)
   --rebind-ms <ms>     rebind the UDP socket this many ms after the tunnel
                        is established, demonstrating validated roaming
   --bench-ms <ms>      give up entirely after this many ms (default 60000)
@@ -77,6 +79,7 @@ struct Args {
     rendezvous: Option<SocketAddr>,
     phrase: Option<String>,
     copy_paste: bool,
+    strict_egress: bool,
     rebind_ms: Option<u64>,
     bench_ms: u64,
 }
@@ -97,6 +100,7 @@ fn parse_args() -> Result<Args, DemoError> {
         rendezvous: None,
         phrase: None,
         copy_paste: false,
+        strict_egress: false,
         rebind_ms: None,
         bench_ms: 60_000,
     };
@@ -104,6 +108,10 @@ fn parse_args() -> Result<Args, DemoError> {
     if rest.iter().any(|a| a == "--copy-paste") {
         args.copy_paste = true;
         rest.retain(|a| a != "--copy-paste");
+    }
+    if rest.iter().any(|a| a == "--strict-egress") {
+        args.strict_egress = true;
+        rest.retain(|a| a != "--strict-egress");
     }
     let mut index = 0;
     while index < rest.len() {

@@ -54,10 +54,13 @@ pub struct HandshakeConfig<'a> {
     pub psk: Option<SharedSecret>,
     /// Optional epoch claim / minimum agreed epoch (`ADR-0019` epoch negotiation).
     pub epoch_claim: Option<u64>,
-    /// Idle deadline for one handshake frame read; `None` disables it.
+    /// Total deadline for one handshake frame read; `None` disables it.
     ///
-    /// Defaults to [`DEFAULT_HANDSHAKE_READ_TIMEOUT`]. Runtime adapters apply
-    /// it to handshake reads only, never to established-stream reads.
+    /// The deadline bounds assembly of a whole frame, not the gaps between
+    /// individual reads, so a peer dribbling one byte at a time cannot extend
+    /// it (slowloris). Defaults to [`DEFAULT_HANDSHAKE_READ_TIMEOUT`]. Runtime
+    /// adapters apply it to handshake reads only, never to established-stream
+    /// reads.
     pub handshake_read_timeout: Option<Duration>,
 }
 

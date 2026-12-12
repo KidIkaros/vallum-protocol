@@ -5,6 +5,16 @@
 **Deciders**: operator (ratified in-session); implementation by agent, drafted under operator instruction to harden the protocol against the networking literature
 **Builds on**: [ADR-0019](0019-passive-side-reinitiates.md), [ADR-0064](0064-reach-path-validation-state-machine.md)
 
+> **Implementation note (2026-12-12):** the N7 policy surface now exists.
+> `CandidateEgressPolicy` in `vallum-reach::egress` implements the filter at
+> the peer-candidate ingestion boundary — `Allow` (default, unchanged) or
+> `GlobalOnly` — with the non-global classification following the IANA
+> special-purpose registries conservatively. The reference host exposes it as
+> `vallum-demo --strict-egress`. The decision this ADR deferred is now
+> literally a configuration flip: no default changed, and none of the
+> standing mitigations (shape validation, consent, amplification bounds) are
+> altered.
+
 ---
 
 ## Context
