@@ -7,6 +7,13 @@ review that retained `0x0001`/`0x0002` as documented legacy/fast-profile support
 and the bench-measured rejection of the single-funnel combiner question); agent
 (drafting, freeze mechanics)
 
+> **Amended by [ADR-0071](0071-falcon-fndsa-migration-and-post-v5-hqc-tracking.md)
+> (2026-12-12):** through this ADR's own escape hatch — the Falcon-1024
+> signature legs of every suite's hybrid signing construction are frozen going
+> forward in the FN-DSA fixed-size padded format (falcon-rs 0.4), not the
+> round-3 format frozen here. Suite identifiers, KEM leg composition,
+> combiners, transcript framing, and message layout are unchanged.
+
 ## Context
 
 ADR-0051 removed the power-of-two cyclotomic leg from the preferred data-plane

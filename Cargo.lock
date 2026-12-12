@@ -844,12 +844,23 @@ dependencies = [
 
 [[package]]
 name = "falcon-rs"
-version = "0.2.5"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f667f04b165f849d6b7cba41b58b8b092556b253051e30062b1233aed7489969"
+checksum = "97afa6b3e692aa0c332b883f18e3f999e99df06331ac93196b60805950b0f65f"
 dependencies = [
  "getrandom 0.2.17",
  "libm",
+ "zeroize",
+]
+
+[[package]]
+name = "falcon-rs"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7efd548cc428112069ef69eb36713d1e9a7bd577aa2b500742777bcb9d3a1d26"
+dependencies = [
+ "falcon-rs 0.3.1",
+ "getrandom 0.2.17",
  "zeroize",
 ]
 
@@ -1034,9 +1045,9 @@ dependencies = [
 
 [[package]]
 name = "hqc-kem"
-version = "0.1.0-rc.0"
+version = "0.1.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a17f8c7ca9e20957a346a39a110c8f05a4c9fdb9ce2bb15d08a1a72ecec44710"
+checksum = "3670c85d01e75ce135a5109d23a8c717db8413526f3aa1cc2a1e8568f32e3411"
 dependencies = [
  "ctutils",
  "rand 0.10.4",
@@ -1293,8 +1304,8 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "origin-crypto-sdk"
-version = "0.17.0"
-source = "git+https://github.com/KidIkaros/OriginSDK.git?tag=v0.17.0#f6ae64946cf71c1d7edde2e4974d6e64c8e62225"
+version = "0.19.0"
+source = "git+https://github.com/KidIkaros/OriginSDK.git?tag=v0.19.0#c9e5c00355f336de3e3de368430e6a5aaef93082"
 dependencies = [
  "argon2",
  "blake3",
@@ -1306,7 +1317,7 @@ dependencies = [
  "ed25519-dalek",
  "ed448",
  "ed448-goldilocks",
- "falcon-rs",
+ "falcon-rs 0.4.0",
  "flate2",
  "getrandom 0.2.17",
  "hex",

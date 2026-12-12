@@ -24,3 +24,4 @@ These ADRs govern the **Vallum Protocol** crates and wire contracts preserved wh
 | [ADR-0068](0068-consent-sustainability-and-revalidation.md) | Consent sustainability and same-tuple revalidation |
 | [ADR-0069](0069-handshake-round-trip-endpoint-evidence.md) | Handshake round-trip as endpoint evidence |
 | [ADR-0070](0070-reinit-reflection-bound-and-candidate-egress-policy.md) | Passive re-init reflection bound and candidate egress policy |
+| [ADR-0071](0071-falcon-fndsa-migration-and-post-v5-hqc-tracking.md) | Falcon FN-DSA migration and post-v5 HQC tracking (origin-crypto-sdk v0.19.0) |

@@ -120,7 +120,7 @@ cost and reachability:
 * `conf_r` can only be produced by a party that decapsulated ops A, B **and** C —
   i.e. the real responder, holding `σ_r`. So the initiator never runs a Falcon
   verification for a party that has not already proved the KEM secret. A blind
-  forgery is rejected by a 32-byte hash comparison, not by an ~1.6 KB signature
+  forgery is rejected by a 32-byte hash comparison, not by an ~1.3 KB signature
   check.
 * Symmetrically, `conf_i` requires the initiator to have completed all three ops
   (it chose `r_i`, holds `esk_i`, and decapsulated `ct_C` with `σ_i`).
@@ -282,6 +282,21 @@ Measured by `a_signature_adds_exactly_one_field_per_message`:
 > moved +36 B in both configurations (4378 → 4414 unsigned, 6027 → 6063 signed)
 > for the op-A-keyed admission tag; the signature delta and every `InitHello` /
 > `InitConf` figure are unchanged. See [`resp-tag.md`](resp-tag.md).
+>
+> **ADR-0071 note (2026-12-12).** The Falcon-1024 leg migrated to the FN-DSA
+> fixed-size padded format (falcon-rs 0.4, the c-fn-dsa / draft FIPS 206 line):
+> signatures are now exactly 1280 B, replacing the round-3 variable format
+> whose maximum was 1577 B. The hybrid signature field is therefore exactly
+> `u32 BE falcon_len | falcon (1280) | ed25519 (64)` = 1348 B, and the
+> per-message delta is exactly +1352 B — a fixed constant, no longer a
+> worst-case variable. Every signed figure in the table shrinks by 297 B per
+> signature-bearing message (`RespHello` signed 6063 → 5766, `InitConf` signed
+> 1701 → 1404); every unsigned figure is unchanged — the KEM surface is
+> byte-identical across the migration, vector-verified. A signed tri-hybrid
+> handshake is ~11.7 KB, still ~9 UDP datagrams at 1400 B; the fragmentation
+> analysis is unchanged. Note the key-continuity break ADR-0071 records: the
+> same master seed yields a mathematically different Falcon public key across
+> the migration, so pinned peer lines must be re-verified on upgrade.
 
 Delta = `tag u16 | len u16 | signature` = 4 + 1645. The 1645-byte signature is
 `u32 BE falcon_len | falcon (≤1577) | ed25519 (64)`, i.e. the maximum-size
@@ -313,7 +328,7 @@ identity, never per handshake**: `sign_keygen` goes through the SDK's
 4. **No privacy.** The identity signature reveals *who* is talking to an observer
    who can guess the candidate public key (the signature is not encrypted; the
    PKI is not anonymous). PQ-WireGuard's identity hiding is a different property
-   (`1tk`), deferred with D7 in the P1 doc. Vallum's `RespHello` grows by 1.6 KB of
+   (`1tk`), deferred with D7 in the P1 doc. Vallum's `RespHello` grows by 1.3 KB of
    signature that a passive observer can inspect. Stated.
 5. **No anti-replay beyond `TR`.** A signature is bound to `TR`, which includes
    the timestamp and all ciphertexts, so a replay on the same `TR` would require
