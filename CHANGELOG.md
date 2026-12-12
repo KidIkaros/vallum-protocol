@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Security — Falcon FN-DSA migration and post-v5 HQC tracking (ADR-0071)
 
 - **falcon-rs 0.2.5 → 0.4.0 (the c-fn-dsa / draft FIPS 206 line)** via `origin-crypto-sdk` v0.19.0: mitigations for three generations of published Falcon side-channel attacks now protect every hybrid identity signature on every suite — identity signing keys are exactly the long-term keys side channels eat. **Wire-breaking on the signature surface**: signatures are fixed-size padded only (Falcon-1024: 1,280 bytes, replacing the round-3 1,577-byte format, which the new implementation neither produces nor accepts). The KEM surface is untouched — the frozen protocol vectors regenerate byte-identically for every suite. Measured signed-handshake effect: `RespHello`/`InitConf` shrink by exactly 297 bytes on every suite (the format delta and nothing else). **Peers using signing identities must upgrade together** — a mixed pair fails closed at identity-signature verification; unsigned deployments are wire-unaffected.

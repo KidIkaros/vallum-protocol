@@ -2144,7 +2144,7 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "vallum-carrier"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "proptest",
  "vallum-core",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "proptest",
  "vallum-crypto",
@@ -2162,11 +2162,11 @@ dependencies = [
 
 [[package]]
 name = "vallum-crypto"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "vallum-crypto-contract"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "vallum-crypto",
  "vallum-crypto-sdk",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-crypto-sdk"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "dudect-bencher",
  "origin-crypto-sdk",
@@ -2183,7 +2183,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-demo"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64",
  "vallum-protocol",
@@ -2191,7 +2191,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-protocol"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "getrandom 0.4.3",
  "vallum-carrier",
@@ -2204,7 +2204,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-protocol-tests"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "blake3",
  "criterion",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-reach"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "vallum-crypto",
  "vallum-crypto-sdk",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-tokio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "tokio",
  "vallum-protocol",
@@ -2236,7 +2236,7 @@ dependencies = [
 
 [[package]]
 name = "vallum-tunnel"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ipnet",
  "vallum-core",
