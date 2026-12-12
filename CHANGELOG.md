@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — positioning analysis and enrolment-oracle decision record
+
+- **`docs/POSITIONING.md`**: a landscape-dated competitive analysis of the post-quantum tunnel space post-December-2026 (NSA advisory, WireGuard v2 announcement, Tailscale hybrid deployment, Nebula/ZeroTier-Quantum/OpenVPN/IKEv2 postures), recording what vallum wins, what it loses, and the supersession map — including corrections of two positioning claims that did not survive measurement. Analysis only; commits nothing.
+- **[ADR-0072](docs/adr/0072-reach-enrolment-oracle.md)**: proposed, pending operator ratification — Reach's enrolment layer is contractually data-plane-agnostic (dependency direction + opaque payloads + no cross-protocol key reuse), oracle/feeder implementation deferred behind explicit triggers, the PSK-feeder variant declined as occupied territory.
+
 ## [0.5.1] - 2026-12-12
 
 ### Added — candidate egress scope policy (ADR-0070 N7)
