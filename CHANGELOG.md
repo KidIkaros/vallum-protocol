@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed — audit re-scope to v0.5.0 / origin-crypto-sdk v0.19.0
+
+- `AUDIT_SCOPE.md` and `docs/AUDITOR_RFP.md` re-pinned from the obsolete v0.1.1 / v0.14.1 audit target to v0.5.0 / v0.19.0, discharging the re-scope obligation ADR-0071 recorded. All SLOC figures re-measured at the new pins with the original methodology (validated by exact reproduction of the v0.1.1/v0.14.1 figures first). Scope changes that matter: `vallum-reach` (5,804 non-test SLOC — the CPace pairing root of trust and the consent/validation machinery, did not exist at the original pin) enters scope at P0; the upstream `sntrup761` surface shrinks to 1,737 non-test SLOC after upstream's dead-code debris removal; the priority questions gain the CPace pairing composition, the consent/migration/anti-amplification state machines, and FN-DSA format discipline. Experimental feature-gated upstream constructions (FAEST, SLH-DSA category-3/5, atomguard) are explicitly out of scope.
+
 ## [0.5.0] - 2026-12-12
 
 ### Security — Falcon FN-DSA migration and post-v5 HQC tracking (ADR-0071)
