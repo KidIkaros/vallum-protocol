@@ -138,7 +138,7 @@ pub mod prelude {
 
 pub use channel::{
     Channel, DeterministicAccept, DeterministicInit, HandshakeConfig, InitHelloInfo, Initiator,
-    Responder, RETAIN_PREVIOUS_EPOCH_MS,
+    Responder, DEFAULT_HANDSHAKE_READ_TIMEOUT, RETAIN_PREVIOUS_EPOCH_MS,
 };
 pub use error::{ClockError, EntropyError, Error};
 pub use identity::{

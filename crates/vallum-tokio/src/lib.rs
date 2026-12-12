@@ -15,19 +15,21 @@ use std::fmt;
 use std::io;
 use std::pin::Pin;
 use std::task::{ready, Context, Poll};
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use vallum_protocol::carrier::stream::{frame, FrameError, FrameReader};
 use vallum_protocol::{
     Channel, CryptoSuite, DeterministicAccept, DeterministicInit, Error as ProtocolError,
     HandshakeConfig, InitHelloInfo, Initiator, Responder, StaticIdentity,
+    DEFAULT_HANDSHAKE_READ_TIMEOUT,
 };
 
 pub mod verify;
 
 #[cfg(feature = "origin-crypto")]
 pub use verify::{parse_pin_file, PinFileError};
-pub use verify::{PeerPin, PeerVerifier, PinVerifier};
+pub use verify::{AcceptGate, AcceptPermit, PeerPin, PeerVerifier, PinVerifier};
 
 /// Maximum plaintext bytes sealed into a single encrypted frame by [`AsyncWrite`].
 ///
@@ -158,8 +160,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PendingAccept<T> {
     /// Returns [`StreamError`] if handshake validation, OS entropy, framing, or transport I/O fails.
     #[cfg(feature = "os-rng")]
     pub async fn accept(self, config: HandshakeConfig<'_>) -> Result<VallumStream<T>, StreamError> {
+        let timeout = config.handshake_read_timeout;
         let (responder, resp_hello) = Responder::accept_identified(config, &self.info)?;
-        finish_responder_stream(self.inner, self.reader, responder, &resp_hello).await
+        finish_responder_stream(self.inner, self.reader, responder, &resp_hello, timeout).await
     }
 
     /// Completes the responder handshake deterministically from explicit caller inputs.
@@ -172,9 +175,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PendingAccept<T> {
         config: HandshakeConfig<'_>,
         inputs: DeterministicAccept,
     ) -> Result<VallumStream<T>, StreamError> {
+        let timeout = config.handshake_read_timeout;
         let (responder, resp_hello) =
             Responder::accept_identified_deterministic(config, &self.info, inputs)?;
-        finish_responder_stream(self.inner, self.reader, responder, &resp_hello).await
+        finish_responder_stream(self.inner, self.reader, responder, &resp_hello, timeout).await
     }
 }
 
@@ -215,8 +219,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> VallumStream<T> {
     /// Returns [`StreamError`] if entropy, handshake negotiation, framing, or I/O fails.
     #[cfg(feature = "os-rng")]
     pub async fn connect(inner: T, config: HandshakeConfig<'_>) -> Result<Self, StreamError> {
+        let timeout = config.handshake_read_timeout;
         let (initiator, init_hello) = Initiator::start(config)?;
-        finish_initiator_stream(inner, initiator, &init_hello).await
+        finish_initiator_stream(inner, initiator, &init_hello, timeout).await
     }
 
     /// Runs the 3-message Vallum handshake as initiator using explicit deterministic inputs.
@@ -229,8 +234,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> VallumStream<T> {
         config: HandshakeConfig<'_>,
         inputs: DeterministicInit,
     ) -> Result<Self, StreamError> {
+        let timeout = config.handshake_read_timeout;
         let (initiator, init_hello) = Initiator::start_deterministic(config, inputs)?;
-        finish_initiator_stream(inner, initiator, &init_hello).await
+        finish_initiator_stream(inner, initiator, &init_hello, timeout).await
     }
 
     /// Reads `InitHello` and decrypts its sealed peer hint without finishing the handshake.
@@ -247,7 +253,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin> VallumStream<T> {
         local: &StaticIdentity,
     ) -> Result<PendingAccept<T>, StreamError> {
         let mut reader = FrameReader::new();
-        let init_hello = read_required_frame(&mut inner, &mut reader).await?;
+        let init_hello = read_required_frame(
+            &mut inner,
+            &mut reader,
+            Some(DEFAULT_HANDSHAKE_READ_TIMEOUT),
+        )
+        .await?;
         let info = Responder::identify(suite, local, &init_hello)?;
         Ok(PendingAccept {
             inner,
@@ -503,10 +514,11 @@ async fn finish_initiator_stream<T: AsyncRead + AsyncWrite + Unpin>(
     mut inner: T,
     initiator: Initiator<'_>,
     init_hello: &[u8],
+    timeout: Option<Duration>,
 ) -> Result<VallumStream<T>, StreamError> {
     write_framed(&mut inner, init_hello).await?;
     let mut reader = FrameReader::new();
-    let resp_hello = read_required_frame(&mut inner, &mut reader).await?;
+    let resp_hello = read_required_frame(&mut inner, &mut reader, timeout).await?;
     let (channel, init_conf) = initiator.finish(&resp_hello)?;
     write_framed(&mut inner, &init_conf).await?;
     Ok(VallumStream::from_parts(inner, channel, reader))
@@ -517,9 +529,10 @@ async fn finish_responder_stream<T: AsyncRead + AsyncWrite + Unpin>(
     mut reader: FrameReader,
     responder: Responder,
     resp_hello: &[u8],
+    timeout: Option<Duration>,
 ) -> Result<VallumStream<T>, StreamError> {
     write_framed(&mut inner, resp_hello).await?;
-    let init_conf = read_required_frame(&mut inner, &mut reader).await?;
+    let init_conf = read_required_frame(&mut inner, &mut reader, timeout).await?;
     let channel = responder.finish(&init_conf)?;
     Ok(VallumStream::from_parts(inner, channel, reader))
 }
@@ -537,10 +550,23 @@ async fn write_framed<T: AsyncWrite + Unpin>(
 async fn read_required_frame<T: AsyncRead + AsyncWrite + Unpin>(
     inner: &mut T,
     reader: &mut FrameReader,
+    timeout: Option<Duration>,
 ) -> Result<Vec<u8>, StreamError> {
-    read_frame(inner, reader)
-        .await?
-        .ok_or(StreamError::UnexpectedEof)
+    // Handshake reads carry an idle deadline so a peer cannot hold connection
+    // state open by dribbling bytes (slowloris). Established-stream reads go
+    // through read_frame directly and may idle indefinitely.
+    let frame = match timeout {
+        Some(limit) => tokio::time::timeout(limit, read_frame(inner, reader))
+            .await
+            .map_err(|_| {
+                StreamError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "handshake read timed out",
+                ))
+            })??,
+        None => read_frame(inner, reader).await?,
+    };
+    frame.ok_or(StreamError::UnexpectedEof)
 }
 
 async fn read_frame<T: AsyncRead + AsyncWrite + Unpin>(

@@ -23,11 +23,11 @@ ml-kem = ["origin-crypto", "vallum-protocol/ml-kem"]
 os-rng = ["vallum-protocol/os-rng"]
 
 [dependencies]
-tokio = { version = "1", features = ["io-util", "net"] }
+tokio = { version = "1", features = ["io-util", "net", "sync", "time"] }
 vallum-protocol = { path = "../vallum-protocol", default-features = false, features = ["carrier"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal"] }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "time"] }
 
 [[example]]
 name = "bastion"

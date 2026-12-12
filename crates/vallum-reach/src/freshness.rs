@@ -138,6 +138,8 @@ pub enum ConsentAction {
     },
     /// Consent expired at the current time.
     ConsentExpired,
+    /// A revalidation probe on the same exact tuple restored expired consent.
+    ConsentRestored,
 }
 
 /// Sans-IO consent freshness state for one selected exact path.
@@ -163,6 +165,7 @@ pub struct ConsentFreshness {
     data_active: bool,
     expired: bool,
     expiry_announced: bool,
+    revalidating: bool,
 }
 
 impl ConsentFreshness {
@@ -266,6 +269,7 @@ impl ConsentFreshness {
             data_active: true,
             expired: false,
             expiry_announced: false,
+            revalidating: false,
         })
     }
 
@@ -288,6 +292,27 @@ impl ConsentFreshness {
         if !active {
             self.next_challenge_ms = None;
         }
+    }
+
+    /// Begin revalidating expired consent on the same exact tuple.
+    ///
+    /// Expiry is terminal for ordinary traffic but not necessarily for the
+    /// path: a NAT mapping may have been re-created, or the peer may have
+    /// been briefly unreachable. The host pauses ordinary data on
+    /// [`ConsentAction::ConsentExpired`] and may call this to probe the same
+    /// tuple again. Challenges resume immediately and are not gated on
+    /// `data_active`; a valid response restores consent and emits
+    /// [`ConsentAction::ConsentRestored`]. Returns `false` when consent is
+    /// not expired (nothing to revalidate).
+    pub fn begin_revalidation(&mut self, now_ms: u64) -> bool {
+        self.expire(now_ms);
+        if !self.expired {
+            return false;
+        }
+        self.revalidating = true;
+        self.last_now_ms = now_ms;
+        self.next_challenge_ms = Some(now_ms);
+        true
     }
 
     /// Current consent status at `now_ms`.
@@ -319,7 +344,7 @@ impl ConsentFreshness {
     /// discards that internal state and emits the expiry action.
     pub fn inspection(&self, now_ms: u64) -> ConsentInspection {
         let status = self.status(now_ms);
-        let expired = status == ConsentStatus::Expired;
+        let expired = status == ConsentStatus::Expired && !self.revalidating;
         ConsentInspection {
             status,
             expires_at_ms: self.consent_expires_at_ms,
@@ -357,7 +382,7 @@ impl ConsentFreshness {
     ) -> Vec<ConsentAction> {
         self.last_now_ms = now_ms;
         self.expire(now_ms);
-        if self.expired {
+        if self.expired && !self.revalidating {
             let mut out = Vec::new();
             self.emit_expired(&mut out);
             return out;
@@ -384,7 +409,17 @@ impl ConsentFreshness {
                     self.probe_stats.responses_received.saturating_add(1);
                 self.record_rtt(now_ms.saturating_sub(challenge.sent_ms));
                 self.consent_expires_at_ms = now_ms.saturating_add(self.config.expiry_ms);
-                vec![]
+                if self.revalidating {
+                    // The same exact tuple answered a fresh unpredictable
+                    // transaction: the path is alive again. Restore consent
+                    // so the host can resume ordinary traffic.
+                    self.revalidating = false;
+                    self.expired = false;
+                    self.expiry_announced = false;
+                    vec![ConsentAction::ConsentRestored]
+                } else {
+                    vec![]
+                }
             }
             PathProbeKind::Nomination => vec![],
         }
@@ -395,11 +430,11 @@ impl ConsentFreshness {
         let mut out = Vec::new();
         self.last_now_ms = now_ms;
         self.expire(now_ms);
-        if self.expired {
+        if self.expired && !self.revalidating {
             self.emit_expired(&mut out);
             return out;
         }
-        if !self.data_active {
+        if !self.data_active && !self.revalidating {
             return out;
         }
         if self.next_challenge_ms.is_none() {
@@ -441,8 +476,11 @@ impl ConsentFreshness {
 
     /// Next time at which `poll` should be called.
     pub fn next_wake_ms(&self) -> Option<u64> {
-        if self.expired {
+        if self.expired && !self.revalidating {
             return None;
+        }
+        if self.revalidating {
+            return Some(self.next_challenge_ms.unwrap_or(self.last_now_ms));
         }
         match self.next_challenge_ms {
             Some(challenge) if self.data_active => Some(challenge.min(self.consent_expires_at_ms)),
@@ -452,7 +490,7 @@ impl ConsentFreshness {
     }
 
     fn expire(&mut self, now_ms: u64) {
-        if now_ms >= self.consent_expires_at_ms {
+        if !self.expired && now_ms >= self.consent_expires_at_ms {
             self.expired = true;
             self.probe_stats.retired_unanswered = self
                 .probe_stats
@@ -789,5 +827,149 @@ mod tests {
         assert_eq!(expired.status, ConsentStatus::Expired);
         assert_eq!(expired.outstanding_challenges, 0);
         assert_eq!(expired.next_challenge_ms, None);
+    }
+
+    #[test]
+    fn expired_consent_restores_via_same_tuple_revalidation() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        // Run past the 30s consent deadline without a valid response.
+        let expired = c.poll(&mut rng, 31_000);
+        assert_eq!(expired, vec![ConsentAction::ConsentExpired]);
+        assert_eq!(c.status(31_000), ConsentStatus::Expired);
+        assert_eq!(c.next_wake_ms(), None);
+
+        // The host pauses ordinary traffic and revalidates the same tuple.
+        assert!(c.begin_revalidation(31_000));
+        assert_eq!(c.status(31_000), ConsentStatus::Expired);
+        let probe = c.poll(&mut rng, 31_000);
+        let ConsentAction::SendProbe {
+            transaction,
+            local,
+            remote,
+            ..
+        } = probe[0]
+        else {
+            panic!("revalidation must immediately emit a challenge")
+        };
+        assert_eq!(c.next_wake_ms(), Some(36_000));
+
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: *c.exact_id(),
+        };
+        let restored = c.on_probe(&response, local, remote, 31_100);
+        assert_eq!(restored, vec![ConsentAction::ConsentRestored]);
+        assert_eq!(c.status(31_100), ConsentStatus::Active);
+        assert_eq!(c.consent_expires_at_ms(), 61_100);
+    }
+
+    #[test]
+    fn revalidation_ignores_stale_transactions_and_keeps_status_expired() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        c.poll(&mut rng, 0);
+        let sent = c.poll(&mut rng, 5_000);
+        let ConsentAction::SendProbe {
+            transaction: old_tx,
+            ..
+        } = sent[0]
+        else {
+            panic!("freshness action must be a probe")
+        };
+        assert_eq!(
+            c.poll(&mut rng, 31_000),
+            vec![ConsentAction::ConsentExpired]
+        );
+
+        assert!(c.begin_revalidation(31_000));
+        // A replayed pre-expiry response must not restore consent.
+        let stale = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction: old_tx,
+            pair_id: *c.exact_id(),
+        };
+        let (local, remote) = c.endpoints();
+        assert!(c.on_probe(&stale, local, remote, 31_050).is_empty());
+        assert_eq!(c.status(31_050), ConsentStatus::Expired);
+
+        // Only the fresh revalidation transaction restores it.
+        let probe = c.poll(&mut rng, 31_050);
+        let ConsentAction::SendProbe { transaction, .. } = probe[0] else {
+            panic!("revalidation must emit a fresh challenge")
+        };
+        assert_ne!(transaction, old_tx);
+        let fresh = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: *c.exact_id(),
+        };
+        assert_eq!(
+            c.on_probe(&fresh, local, remote, 31_100),
+            vec![ConsentAction::ConsentRestored]
+        );
+    }
+
+    #[test]
+    fn begin_revalidation_refuses_while_consent_is_active() {
+        let mut c = fixture(ReachRole::Offerer);
+        assert!(!c.begin_revalidation(10_000));
+        assert_eq!(c.status(10_000), ConsentStatus::Active);
+    }
+
+    #[test]
+    fn revalidation_probes_ignore_the_data_active_gate() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        c.set_data_active(false);
+        assert_eq!(
+            c.poll(&mut rng, 31_000),
+            vec![ConsentAction::ConsentExpired]
+        );
+        assert!(c.begin_revalidation(31_000));
+        let probe = c.poll(&mut rng, 31_000);
+        assert_eq!(probe.len(), 1);
+        assert!(matches!(probe[0], ConsentAction::SendProbe { .. }));
+    }
+
+    #[test]
+    fn restored_consent_can_expire_and_revalidate_again() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        assert_eq!(
+            c.poll(&mut rng, 31_000),
+            vec![ConsentAction::ConsentExpired]
+        );
+        assert!(c.begin_revalidation(31_000));
+        let probe = c.poll(&mut rng, 31_000);
+        let ConsentAction::SendProbe {
+            transaction,
+            local,
+            remote,
+            ..
+        } = probe[0]
+        else {
+            panic!("revalidation must emit a challenge")
+        };
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: *c.exact_id(),
+        };
+        assert_eq!(
+            c.on_probe(&response, local, remote, 31_100),
+            vec![ConsentAction::ConsentRestored]
+        );
+
+        // Expiry is announced again after a restore: the announcement latch
+        // must reset, and a second revalidation cycle must work.
+        assert_eq!(
+            c.poll(&mut rng, 62_000),
+            vec![ConsentAction::ConsentExpired]
+        );
+        assert!(c.begin_revalidation(62_000));
+        let second = c.poll(&mut rng, 62_000);
+        assert!(matches!(second[0], ConsentAction::SendProbe { .. }));
     }
 }

@@ -15,6 +15,7 @@
 
 use core::fmt;
 use core::num::NonZeroU32;
+use core::time::Duration;
 use std::sync::Arc;
 
 pub use vallum_core::handshake::InitHelloInfo;
@@ -31,6 +32,14 @@ use crate::error::Error;
 #[cfg(feature = "os-rng")]
 use crate::runtime::{OsRng, SystemClock};
 
+/// Default idle deadline for a single handshake frame read.
+///
+/// Generous for a post-quantum handshake on a slow link, fatal to a stalled
+/// one: a peer that dribbles handshake bytes to hold connection state open
+/// (slowloris) is disconnected after this much silence. Applies to handshake
+/// reads only — established streams may idle indefinitely.
+pub const DEFAULT_HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Configuration for one [`Initiator`] or [`Responder`] handshake.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -45,6 +54,11 @@ pub struct HandshakeConfig<'a> {
     pub psk: Option<SharedSecret>,
     /// Optional epoch claim / minimum agreed epoch (`ADR-0019` epoch negotiation).
     pub epoch_claim: Option<u64>,
+    /// Idle deadline for one handshake frame read; `None` disables it.
+    ///
+    /// Defaults to [`DEFAULT_HANDSHAKE_READ_TIMEOUT`]. Runtime adapters apply
+    /// it to handshake reads only, never to established-stream reads.
+    pub handshake_read_timeout: Option<Duration>,
 }
 
 impl fmt::Debug for HandshakeConfig<'_> {
@@ -53,6 +67,7 @@ impl fmt::Debug for HandshakeConfig<'_> {
             .field("suite_id", &self.suite.suite_id())
             .field("has_psk", &self.psk.is_some())
             .field("epoch_claim", &self.epoch_claim)
+            .field("handshake_read_timeout", &self.handshake_read_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -71,6 +86,7 @@ impl<'a> HandshakeConfig<'a> {
             peer,
             psk: None,
             epoch_claim: None,
+            handshake_read_timeout: Some(DEFAULT_HANDSHAKE_READ_TIMEOUT),
         }
     }
 
@@ -85,6 +101,13 @@ impl<'a> HandshakeConfig<'a> {
     #[must_use]
     pub fn with_epoch_claim(mut self, epoch: u64) -> Self {
         self.epoch_claim = Some(epoch);
+        self
+    }
+
+    /// Sets the idle deadline for one handshake frame read (`None` disables).
+    #[must_use]
+    pub fn with_handshake_read_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.handshake_read_timeout = timeout;
         self
     }
 }

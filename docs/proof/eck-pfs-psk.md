@@ -263,12 +263,14 @@ combiner, whose lemma is *any single leg suffices*. So:
 * A break of **all** legs of **one** op compromises exactly that op.
 * A break of all legs of all three ops is required to reach `KEY`.
 
-The honest limit is recorded in the plan and repeated here: the default suite's
-two PQ legs (`sntrup761`, `ML-KEM-768`) are **both lattice-based**, so a
-lattice-wide break defeats two of three legs at once, leaving only X25519. Family
-diversity requires a code-based KEM that the SDK does not yet have; that is a
-future `0x01xx` suite value, not a fork. **This is a stated limitation of the
-current suite, not of the construction.**
+The honest limit recorded here is scoped to suite `0x0003` (`X25519 +
+sntrup761 + ML-KEM-768`, the legacy tri-hybrid floor): its two PQ legs
+(`sntrup761`, `ML-KEM-768`) are **both lattice-based**, so a lattice-wide break
+defeats two of three legs at once, leaving only X25519. The preferred default
+`0x0007` (ADR-0066: `decaf448 + sntrup761 + HQC-128`) already answers this —
+HQC-128 is code-based and decaf448 is a non-lattice classical leg, so no single
+family break collapses two legs. **This is a stated limitation of `0x0003`, not
+of the construction, and not of the current preferred suite.**
 
 ---
 

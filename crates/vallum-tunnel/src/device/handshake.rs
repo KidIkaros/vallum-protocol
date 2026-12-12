@@ -264,6 +264,7 @@ impl Device {
         &mut self,
         clock: Clock,
         source: SocketAddr,
+        local: SocketAddr,
         bytes: &[u8],
         out: &mut Vec<Action>,
     ) {
@@ -320,9 +321,9 @@ impl Device {
 
         match initiator_process_resp(&*suite, state, &self.identity, bytes) {
             Ok((init_conf, keys)) => {
-                // The responder has proven the key, so the address it answered
-                // from is now trustworthy for this peer — unless the peer is
-                // pinned, in which case an answer from anywhere else is the
+                // The responder has proven the key — but an address is
+                // endpoint evidence only when the round trip ran on it. A
+                // pinned peer answering from anywhere else is the
                 // roaming-mischief case and is refused.
                 if !self.endpoint_allowed(index, source) {
                     self.peers[index].rejected += 1;
@@ -333,7 +334,20 @@ impl Device {
                     });
                     return;
                 }
-                self.peers[index].endpoint = Some(source);
+                // ADR-0065 §3: initial establishment (no endpoint yet) commits
+                // the dialled source — we sent InitHello there and the answer
+                // came back from it. A rekey answered from the committed
+                // endpoint is a no-op. A rekey answered from a *changed* tuple
+                // proves the key but not the path: we dialled the old endpoint,
+                // so this tuple has no round-trip proof. Install the session,
+                // keep the validated endpoint, and let Reach validate the new
+                // tuple before traffic moves.
+                let committed = self.peers[index].endpoint;
+                if committed.is_none() || committed == Some(source) {
+                    self.peers[index].endpoint = Some(source);
+                } else {
+                    self.request_endpoint_validation(index, source, local, bytes.len(), now, out);
+                }
                 self.install_session(index, &keys, Role::Initiator, clock, out);
                 out.push(Action::Send {
                     destination: source,
@@ -356,10 +370,12 @@ impl Device {
         &mut self,
         clock: Clock,
         source: SocketAddr,
+        local: SocketAddr,
         bytes: &[u8],
         out: &mut Vec<Action>,
     ) {
         let suite = Arc::clone(&self.suite);
+        let now = clock.monotonic_ms;
 
         let Ok(receiver) = Message::parse(bytes)
             .and_then(|message| message.require_array::<INDEX_SIZE>(tag::RECEIVER_INDEX))
@@ -380,6 +396,8 @@ impl Device {
         };
 
         let timestamp = Tai64n::from_bytes(*resp.state.timestamp());
+        // The tuple we challenged: RespHello went to the InitHello's source.
+        let challenged_source = resp.source;
         match responder_process_conf(&*suite, resp.state, bytes) {
             Ok(keys) => {
                 if !self.endpoint_allowed(index, source) {
@@ -395,9 +413,21 @@ impl Device {
                     return;
                 }
                 // The initiator has now proven the key, so its timestamp may be
-                // committed and its address believed.
+                // committed.
                 self.peers[index].timestamp_guard.commit(timestamp);
-                self.peers[index].endpoint = Some(source);
+                // ADR-0065 §3: the round trip is endpoint evidence only for the
+                // tuple we challenged. A confirmation arriving from the same
+                // source we sent RespHello to proves that tuple is
+                // bidirectional — the initiator received our reply there and
+                // answered from it. A confirmation from any other tuple proves
+                // the key but not the path (an on-path redirect of the
+                // confirmation): install the session, keep the validated
+                // endpoint, and let Reach validate the new tuple.
+                if source == challenged_source {
+                    self.peers[index].endpoint = Some(source);
+                } else {
+                    self.request_endpoint_validation(index, source, local, bytes.len(), now, out);
+                }
                 self.install_session(index, &keys, Role::Responder, clock, out);
             }
             Err(_) => {
@@ -406,6 +436,36 @@ impl Device {
                 self.peers[index].rejected += 1;
                 self.remap(index);
             }
+        }
+    }
+
+    /// Emit a rate-limited endpoint-validation trigger when a handshake
+    /// completes on a tuple other than the committed endpoint (ADR-0065 §3).
+    ///
+    /// Shares the data plane's per-peer trigger cadence so a rekey storm cannot
+    /// flood the host with validation requests.
+    fn request_endpoint_validation(
+        &mut self,
+        index: usize,
+        source: SocketAddr,
+        local: SocketAddr,
+        bytes_received: usize,
+        now: u64,
+        out: &mut Vec<Action>,
+    ) {
+        let validation_due = self.peers[index]
+            .last_endpoint_validation_ms
+            .is_none_or(|last| {
+                now >= last.saturating_add(super::data::ENDPOINT_VALIDATION_TRIGGER_INTERVAL_MS)
+            });
+        if validation_due && !self.peers[index].config.pin_endpoint() {
+            self.peers[index].last_endpoint_validation_ms = Some(now);
+            out.push(Action::EndpointValidationRequired {
+                peer: PeerId::from_index(index),
+                source,
+                local,
+                bytes_received,
+            });
         }
     }
 

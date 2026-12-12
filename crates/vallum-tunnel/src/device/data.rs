@@ -208,6 +208,12 @@ impl Device {
         let Some(index) = maybe_peer else {
             return;
         };
+        // Reflection is bounded by the device-wide temporal gate above, not a
+        // per-packet byte ratio: at most one InitHello per PASSIVE_REINIT_INTERVAL_MS
+        // across *all* sources, so a spoofed-source flood cannot amplify beyond
+        // ~InitHello/15s aggregate (RFC 8085 §3.1.5 circuit-breaker property).
+        // A per-packet 3x byte gate would break legitimate recovery from small
+        // packets (interactive SSH/RPC), which is the common restart shape.
         self.last_reinit_global_ms = Some(now);
         self.peers[index].last_reinit_ms = Some(now);
         self.peers[index].reinit_offered = self.peers[index].reinit_offered.saturating_add(1);

@@ -44,7 +44,10 @@ guessing.
 
 `EndpointValidated` must never be synthesized merely because a tunnel packet
 authenticated. It is only a consequence of migration validation success or an
-equivalent explicit operator/management decision.
+equivalent explicit operator/management decision. A rekey handshake that
+completes on a changed tuple is likewise a trigger, not a commit: the tunnel
+commits an endpoint from a handshake only on the tuple the round trip proved
+(ADR-0069).
 
 ## Freshness composition
 
@@ -53,6 +56,21 @@ While a path is active, application-data activity is reported to
 UDP socket/tuple namespace as tunnel traffic. `ConsentExpired` must stop
 ordinary outbound traffic on that exact path pending fresh validation; NAT
 keepalive policy is separate and does not renew consent.
+
+Expiry is terminal for ordinary traffic but not necessarily for the path
+(ADR-0068). A host may call `begin_consent_revalidation(now)` to re-probe the
+*same* exact tuple: challenges resume immediately, independent of
+`data_active`, and a valid response restores consent and emits
+`ConsentRestored`. The host resumes ordinary traffic only on `ConsentRestored`;
+until then it stays paused (fail closed). Stale pre-expiry responses never
+restore consent. The reference host (`vallum-demo`) implements exactly this
+pause-then-recover loop.
+
+Continuous renewal is sustainable: a peer's consent challenges arrive on the
+active exact tuple and are answered by the migration echo responder *exempt*
+from the unvalidated-tuple lifetime caps (ADR-0068 §1), so a healthy path does
+not expire after a handful of refreshes. Rate spacing and the 3× byte budget
+still bind every echo.
 
 ## Status inspection
 
@@ -76,6 +94,9 @@ separate design.
 
 - ordinary encrypted tunnel traffic does not refresh consent;
 - authenticated tunnel traffic does not commit endpoints directly;
+- a rekey commits an endpoint only on the round-trip-proven tuple (ADR-0069);
+- active-path consent renewal echoes are exempt from unvalidated-tuple caps but
+  still obey rate spacing and the 3× byte budget (ADR-0068);
 - migration probes are the only traffic sent to unvalidated migration tuples;
 - pre-validation migration bytes obey the three-times-received ceiling;
 - validation transactions are unpredictable, single-use, and expired;

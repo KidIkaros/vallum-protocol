@@ -39,8 +39,12 @@
 //! 4. **An endpoint is never committed merely because data authenticated.** An
 //!    `InitHello` is answered at the address it came from, and initial handshake
 //!    completion may establish the endpoint through the handshake round trip. A
-//!    later authenticated data packet on a different outer tuple only emits
-//!    endpoint-validation-required; the host commits it after path validation.
+//!    rekey commits an endpoint only on the tuple the round trip actually proved
+//!    (ADR-0065 §3): the responder requires the confirmation to arrive from the
+//!    challenged source, and the initiator requires the answer to come from the
+//!    endpoint it dialled. Any other authenticated tuple — data or handshake —
+//!    only emits endpoint-validation-required; the host commits it after path
+//!    validation.
 //! 5. **An inbound packet's source address is checked against the peer's
 //!    `allowed_ips`.** Encrypting under a session key proves *who* sent a packet,
 //!    not *which address* it may claim.

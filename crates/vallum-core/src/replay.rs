@@ -24,7 +24,13 @@ use crate::data::REJECT_AFTER_MESSAGES;
 use crate::error::DataError;
 
 /// Width of the replay window, in packets.
-pub const REPLAY_WINDOW: u64 = 256;
+///
+/// 2048 matches WireGuard's classic `COUNTER_BITS_TOTAL` (WireGuard §5.4.6)
+/// and the reorder tolerance RFC 6479 / RFC 4303 §3.4.3 recommend for
+/// high-speed paths: a 256-packet window drops authentic packets under heavy
+/// reorder (multipath, NIC queue steering, aggregation bursts). The bitmap
+/// costs 256 bytes per receiving key.
+pub const REPLAY_WINDOW: u64 = 2048;
 
 /// The window as a bitmap of 64-bit words.
 const WINDOW_WORDS: usize = (REPLAY_WINDOW / 64) as usize;
@@ -200,7 +206,7 @@ mod tests {
     fn out_of_order_within_the_window_is_accepted() {
         let mut f = ReplayFilter::new();
         f.accept(100).unwrap();
-        // Everything in [100 - 255, 99] is still placeable.
+        // Everything in [100 - (REPLAY_WINDOW - 1), 99] is still placeable.
         for counter in (0..100).rev() {
             assert_eq!(f.accept(counter), Ok(()), "counter {counter}");
         }
@@ -241,7 +247,7 @@ mod tests {
         let mut f = ReplayFilter::new();
         let base = 1000u64;
         f.accept(base).unwrap();
-        for delta in [1u64, 63, 64, 65, 127, 128, 129, 255] {
+        for delta in [1u64, 63, 64, 65, 127, 128, 129, 255, 256, 257, 2047] {
             let counter = base + delta;
             assert_eq!(f.accept(counter), Ok(()), "delta {delta}");
             assert!(f.accept(counter).is_err(), "delta {delta} replayed");
@@ -258,6 +264,24 @@ mod tests {
         assert!(f.accept(1).is_err());
         assert!(f.accept(0).is_err());
         assert!(f.accept(64).is_err());
+    }
+
+    #[test]
+    fn reorder_deeper_than_the_legacy_256_window_is_tolerated() {
+        let mut f = ReplayFilter::new();
+        f.accept(0).unwrap();
+        f.accept(2047).unwrap();
+        // A 2048-deep reorder must not drop authentic packets: every counter
+        // between the two is still in-window. The legacy 256-packet window
+        // rejected these as too old (WireGuard §5.4.6 / RFC 6479).
+        for counter in 1..2047 {
+            assert_eq!(f.accept(counter), Ok(()), "counter {counter}");
+        }
+        assert!(
+            f.accept(0).is_err(),
+            "each counter still accepted only once"
+        );
+        assert_eq!(f.next(), 2048);
     }
 
     #[test]

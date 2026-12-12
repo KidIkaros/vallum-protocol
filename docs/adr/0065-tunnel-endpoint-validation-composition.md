@@ -49,6 +49,12 @@ A completed tunnel handshake involves fresh unpredictable handshake messages and
 
 Pinned endpoints remain unchanged: a pinned peer may not roam merely because validation was requested, and validation policy must not silently override operator pinning.
 
+> **Resolved by [ADR-0069](0069-handshake-round-trip-endpoint-evidence.md) (2026-12-11):** the
+> tuple/cookie/anti-amplification analysis was carried out. A rekey commits an endpoint only on
+> the tuple the round trip actually proved — the responder requires the confirmation to arrive
+> from the challenged source, the initiator requires the answer from the endpoint it dialled;
+> any other tuple is a validation trigger, not a commit.
+
 ### 4. No tunnel-to-Reach dependency is introduced
 
 The tunnel exposes tuple, peer, and validation outcome events. The composition layer owns:

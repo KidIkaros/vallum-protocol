@@ -382,6 +382,9 @@ struct Session<'a> {
     ping_counter: u32,
     last_ping_ms: u64,
     last_tick_ms: u64,
+    /// Consent expiry pauses ordinary outbound traffic until a revalidation
+    /// probe on the same exact tuple restores it (RFC 7675 fail-closed).
+    consent_paused: bool,
 }
 
 impl<'a> Session<'a> {
@@ -470,6 +473,7 @@ impl<'a> Session<'a> {
             ping_counter: 0,
             last_ping_ms: 0,
             last_tick_ms: 0,
+            consent_paused: false,
         })
     }
 
@@ -526,11 +530,13 @@ impl<'a> Session<'a> {
             rng,
         );
         self.drain_sends(actions);
+        // Migration success rebuilt the consent context on the new path.
+        self.consent_paused = false;
         self.say("validated endpoint committed into tunnel");
     }
 
     /// Apply the non-committing selected-path actions.
-    fn apply_selected(&self, action: SelectedPathAction) {
+    fn apply_selected(&mut self, action: SelectedPathAction, now: u64) {
         match action {
             SelectedPathAction::SendProbe {
                 local,
@@ -555,7 +561,19 @@ impl<'a> Session<'a> {
                 ));
             }
             SelectedPathAction::ConsentExpired => {
-                self.say("consent expired: ordinary traffic should pause pending fresh validation");
+                // Fail closed: stop ordinary data, then probe the same exact
+                // tuple. A NAT mapping may have been re-created or the peer
+                // briefly unreachable; expiry alone does not prove the path
+                // is gone. Traffic resumes only on ConsentRestored.
+                self.consent_paused = true;
+                self.path.set_data_active(false);
+                self.path.begin_consent_revalidation(now);
+                self.say("consent expired: ordinary traffic paused; revalidating the same path");
+            }
+            SelectedPathAction::ConsentRestored => {
+                self.consent_paused = false;
+                self.path.set_data_active(true);
+                self.say("consent restored on the same path: ordinary traffic resumed");
             }
             _ => {}
         }
@@ -583,7 +601,7 @@ impl<'a> Session<'a> {
             {
                 commit = Some((epoch, local, remote, port_only));
             } else {
-                self.apply_selected(action);
+                self.apply_selected(action, now);
             }
         }
         if let Some((epoch, local, remote, port_only)) = commit {
@@ -656,7 +674,7 @@ impl<'a> Session<'a> {
                         {
                             commit = Some((epoch, local, remote, port_only));
                         } else {
-                            self.apply_selected(selected_action);
+                            self.apply_selected(selected_action, now);
                         }
                     }
                     if let Some((epoch, local, remote, port_only)) = commit {
@@ -696,6 +714,8 @@ impl<'a> Session<'a> {
             now,
         )
         .map_err(|err| DemoError::new(format!("path rotation failed: {err}")))?;
+        // A rotated path starts a fresh consent context: nothing is paused.
+        self.consent_paused = false;
         Ok(())
     }
 
@@ -806,7 +826,12 @@ impl<'a> Session<'a> {
             }
 
             // Periodic demo payload, once a second after establishment.
-            if self.established_at.is_some() && now >= self.last_ping_ms + 1_000 {
+            // Consent expiry pauses ordinary data until revalidation restores
+            // it — the demo must fail closed exactly like a real host.
+            if self.established_at.is_some()
+                && !self.consent_paused
+                && now >= self.last_ping_ms + 1_000
+            {
                 self.last_ping_ms = now;
                 self.ping_counter += 1;
                 let text = format!("ping {}", self.ping_counter);
@@ -830,7 +855,7 @@ impl<'a> Session<'a> {
                 .poll(rng, now)
                 .map_err(|err| DemoError::new(format!("selected-path poll failed: {err}")))?;
             for action in timed {
-                self.apply_selected(action);
+                self.apply_selected(action, now);
             }
 
             // Inbound, bounded by the next protocol wake.

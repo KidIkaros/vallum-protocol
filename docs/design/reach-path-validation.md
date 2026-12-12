@@ -31,7 +31,7 @@
 - Consent is initially established by a successful connectivity check and expires after 30 seconds unless renewed by an authenticated request/response exchange on the same 5-tuple.
 - Refresh requests normally occur every 4–6 seconds using randomization around a 5-second baseline. Each request uses a new transaction identifier and is transmitted once; loss is expected and is why the expiry horizon is much longer than the refresh interval.
 - NAT keepalive and consent are separate mechanisms. Consent refresh often incidentally keeps NAT state alive, but a one-way keepalive does not prove willingness or ability to receive.
-- After consent is lost, the same validation context must not simply resume on the affected tuple. Vallum should require fresh path validation rather than treating stale state as live.
+- After consent is lost, stale state must never auto-resume as live. Ordinary traffic pauses, and the path may be revalidated on the *same* tuple only through a fresh unpredictable challenge/response exchange (ADR-0068 `begin_revalidation`); a valid response restores consent, while replayed pre-expiry transactions do not. This is fresh validation on the same tuple, not a resume of stale state.
 
 ### Current Vallum tunnel behavior
 
@@ -104,7 +104,7 @@ On the selected pair:
 - consent expires 30 seconds after the latest valid authenticated freshness response;
 - while application data is active, freshness challenges are sent every 4–6 seconds with fresh single-use transactions and no retransmission of an individual challenge;
 - ordinary authenticated Vallum packets do not refresh consent because they do not prove willingness to receive on the reverse tuple;
-- loss of consent invalidates or downgrades the pair and requires fresh validation before ordinary traffic resumes.
+- loss of consent invalidates or downgrades the pair and pauses ordinary traffic; a fresh same-tuple revalidation exchange (ADR-0068) restores it, otherwise fresh path validation is required before ordinary traffic resumes.
 
 NAT keepalive remains a separate host/transport concern. It may be an empty authenticated Vallum datagram or implementation-specific packet, but it must not be treated as consent.
 
@@ -125,6 +125,8 @@ The selected path starts at validation epoch zero. A migration candidate uses `a
 A NAT-rebound receiver generally does not know its new public remote mapping and therefore cannot recompute the challenger's migration exact-path identifier from the packet it receives. As in QUIC's echo-style path response model, the receiver answers an authenticated migration-domain challenge without needing to understand that identifier, but only under strict per-tuple/session rate limits. The response does not authorize migration by itself: the challenger still requires an unpredictable outstanding transaction and exact path context before committing the tuple. The rate-limited echo responder is therefore the universal inbound exact-path challenge handler. Freshness state primarily validates responses to its own outbound challenges; implementations must not require a matching inbound freshness identifier for interoperability.
 
 The tunnel composition contract is now specified separately in [tunnel/Reach endpoint-validation composition](tunnel-reach-composition.md).
+
+Per ADR-0068 the echo responder's lifetime count caps (eight per tuple, 32 per session) bound *unvalidated* tuples only. A challenge arriving on the active exact tuple is continuous RFC 7675 consent renewal and is exempt from those count caps, so a healthy path does not expire after a handful of refreshes; the 20-ms spacing and the three-times-received byte budget still bind every echo. A successful migration commit resets the validation-attempt and echo-session budgets, making them burst bounds between successes rather than lifetime caps on a long-lived roaming session.
 
 ## Implementation constants now chosen
 

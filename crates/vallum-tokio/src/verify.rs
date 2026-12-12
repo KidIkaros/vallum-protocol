@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
 #[cfg(feature = "os-rng")]
 use tokio::net::{TcpStream, ToSocketAddrs};
 use vallum_protocol::sans_io::core::handshake::{peer_hint, PEER_HINT_SIZE};
@@ -271,4 +273,55 @@ pub async fn accept(
         .ok_or(StreamError::VerifierRefused)?;
     let config = HandshakeConfig::new(Arc::clone(pin.suite()), local, pin.peer());
     pending.accept(config).await
+}
+
+/// Concurrency gate for a caller-owned accept loop.
+///
+/// The library cannot cap connections it does not own — the accept loop is
+/// the host's (`TcpListener::accept` in a loop, spawn per connection). This
+/// gate makes the cap one line: acquire a permit before spawning the
+/// per-connection task, and the permit releases when the task ends. Together
+/// with the handshake read deadline ([`vallum_protocol::DEFAULT_HANDSHAKE_READ_TIMEOUT`])
+/// it bounds both half-open stalls and total in-flight connection state.
+///
+/// `try_acquire` refuses immediately at the cap (fail fast under flood);
+/// `acquire` waits for a slot.
+#[derive(Debug)]
+pub struct AcceptGate {
+    permits: Arc<Semaphore>,
+}
+
+impl AcceptGate {
+    /// A gate admitting at most `max_concurrent` in-flight connections.
+    #[must_use]
+    pub fn new(max_concurrent: usize) -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(max_concurrent)),
+        }
+    }
+
+    /// Wait for a connection slot.
+    // The semaphore is never closed, so owned acquisition cannot fail.
+    #[allow(clippy::expect_used)]
+    pub async fn acquire(&self) -> AcceptPermit {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .expect("accept gate semaphore is never closed");
+        AcceptPermit { _permit: permit }
+    }
+
+    /// Take a connection slot if one is free, else `None`.
+    pub fn try_acquire(&self) -> Option<AcceptPermit> {
+        Arc::clone(&self.permits)
+            .try_acquire_owned()
+            .ok()
+            .map(|permit| AcceptPermit { _permit: permit })
+    }
+}
+
+/// Held for the lifetime of one accepted connection; dropping it frees the slot.
+#[derive(Debug)]
+pub struct AcceptPermit {
+    _permit: OwnedSemaphorePermit,
 }

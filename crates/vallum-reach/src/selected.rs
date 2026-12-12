@@ -79,6 +79,8 @@ pub enum SelectedPathAction {
     },
     /// Consent expired; ordinary traffic must stop pending fresh validation.
     ConsentExpired,
+    /// A revalidation probe on the same exact tuple restored expired consent.
+    ConsentRestored,
     /// A migration probe was withheld because it would violate the byte ceiling.
     ProbeSuppressed {
         /// Unvalidated remote tuple.
@@ -239,6 +241,16 @@ impl<'a> SelectedPathDriver<'a> {
         self.consent_driver_freshness_mut().set_data_active(active);
     }
 
+    /// Begin revalidating expired consent on the same exact tuple.
+    ///
+    /// The host must keep ordinary traffic paused until
+    /// [`SelectedPathAction::ConsentRestored`] arrives. Returns `false` when
+    /// consent is not expired.
+    pub fn begin_consent_revalidation(&mut self, now_ms: u64) -> bool {
+        self.consent_driver_freshness_mut()
+            .begin_revalidation(now_ms)
+    }
+
     /// Next time at which `poll` should be called.
     pub fn next_wake_ms(&self) -> Option<u64> {
         match (self.consent.next_wake_ms(), self.migration.next_wake_ms()) {
@@ -330,6 +342,7 @@ impl<'a> SelectedPathDriver<'a> {
                     bytes,
                 },
                 ConsentDriverAction::ConsentExpired => SelectedPathAction::ConsentExpired,
+                ConsentDriverAction::ConsentRestored => SelectedPathAction::ConsentRestored,
             })
             .collect()
     }
@@ -532,7 +545,9 @@ mod tests {
             migrated.migration.phase,
             crate::migration::MigrationPhase::Idle
         ));
-        assert_eq!(migrated.migration.validation_attempts, 1);
+        // A successful commit resets the validation budget: it bounds
+        // consecutive failures, not the lifetime of a roaming session.
+        assert_eq!(migrated.migration.validation_attempts, 0);
         assert_eq!(migrated.migration.last_failure, None);
 
         validating.poll(&mut rng, 2).expect("schedule freshness");
@@ -633,5 +648,148 @@ mod tests {
             })
         );
         assert_eq!(failed.consent.status, ConsentStatus::Active);
+    }
+
+    #[test]
+    fn consent_expiry_revalidates_over_the_wire_and_restores() {
+        let suite = Suite::PostLatticeDual;
+        let key = [43u8; 32];
+        let b = addr("192.0.2.1:4000");
+        let a = addr("192.0.2.2:4000");
+        let mut validating = driver(&suite, &key, ReachRole::Offerer, b, a);
+        let mut peer = driver(&suite, &key, ReachRole::Joiner, a, b);
+        let mut rng = TestRng(1);
+
+        // Let consent lapse on the validating side without valid responses.
+        let expired = validating.poll(&mut rng, 31_000).expect("expiry poll");
+        assert!(expired
+            .iter()
+            .any(|action| matches!(action, SelectedPathAction::ConsentExpired)));
+
+        // The host pauses ordinary traffic and revalidates the same tuple.
+        assert!(validating.begin_consent_revalidation(31_000));
+        let probes = validating
+            .poll(&mut rng, 31_000)
+            .expect("revalidation poll");
+        let challenge = probes
+            .iter()
+            .find_map(|action| match action {
+                SelectedPathAction::SendProbe {
+                    purpose: SelectedProbePurpose::Freshness,
+                    bytes,
+                    ..
+                } => Some(*bytes),
+                _ => None,
+            })
+            .expect("revalidation must emit a freshness challenge");
+
+        // The peer answers through its migration echo responder: the challenge
+        // arrives on the peer's active exact tuple, so the lifetime echo caps
+        // must not silence continuous consent renewal.
+        let answers = peer
+            .on_datagram(a, b, &challenge, 31_001)
+            .expect("peer consent input");
+        let response = answers
+            .iter()
+            .find_map(|action| match action {
+                SelectedPathAction::SendProbe {
+                    purpose: SelectedProbePurpose::Migration,
+                    bytes,
+                    ..
+                } => Some(*bytes),
+                _ => None,
+            })
+            .expect("peer must echo the consent challenge on its active path");
+
+        let restored = validating
+            .on_datagram(b, a, &response, 31_100)
+            .expect("restore input");
+        assert!(restored
+            .iter()
+            .any(|action| matches!(action, SelectedPathAction::ConsentRestored)));
+        assert_eq!(
+            validating.status(31_100).consent.status,
+            ConsentStatus::Active
+        );
+    }
+
+    #[test]
+    fn consent_renews_continuously_on_the_active_path() {
+        let suite = Suite::PostLatticeDual;
+        let key = [44u8; 32];
+        let b = addr("192.0.2.1:4000");
+        let a = addr("192.0.2.2:4000");
+        let mut offerer = driver(&suite, &key, ReachRole::Offerer, b, a);
+        let mut joiner = driver(&suite, &key, ReachRole::Joiner, a, b);
+        let mut rng = TestRng(1);
+
+        // Drive both consent contexts for two minutes of simulated time,
+        // routing every probe to the peer. RFC 7675 refreshes every 4-6s, so
+        // this is ~24 renewals per direction — far past the unvalidated-tuple
+        // echo caps (8/tuple, 32/session). A healthy active path must never
+        // expire because its renewal echoes were capped.
+        let mut now = 0u64;
+        let mut queue: Vec<(SocketAddr, SocketAddr, [u8; PATH_PROBE_LEN])> = Vec::new();
+        while now <= 120_000 {
+            for action in offerer.poll(&mut rng, now).expect("offerer poll") {
+                match action {
+                    SelectedPathAction::SendProbe {
+                        local,
+                        remote,
+                        bytes,
+                        ..
+                    } => queue.push((local, remote, bytes)),
+                    SelectedPathAction::ConsentExpired => {
+                        panic!("offerer consent expired on a healthy path at {now} ms")
+                    }
+                    _ => {}
+                }
+            }
+            for action in joiner.poll(&mut rng, now).expect("joiner poll") {
+                match action {
+                    SelectedPathAction::SendProbe {
+                        local,
+                        remote,
+                        bytes,
+                        ..
+                    } => queue.push((local, remote, bytes)),
+                    SelectedPathAction::ConsentExpired => {
+                        panic!("joiner consent expired on a healthy path at {now} ms")
+                    }
+                    _ => {}
+                }
+            }
+            while let Some((local, remote, bytes)) = queue.pop() {
+                // on_datagram takes the receiver's exact tuple.
+                let actions = if local == b {
+                    joiner
+                        .on_datagram(remote, local, &bytes, now)
+                        .expect("joiner input")
+                } else {
+                    offerer
+                        .on_datagram(remote, local, &bytes, now)
+                        .expect("offerer input")
+                };
+                for action in actions {
+                    match action {
+                        SelectedPathAction::SendProbe {
+                            local,
+                            remote,
+                            bytes,
+                            ..
+                        } => queue.push((local, remote, bytes)),
+                        SelectedPathAction::ConsentExpired => {
+                            panic!("consent expired on a healthy active path at {now} ms")
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            now += 100;
+        }
+        assert_eq!(offerer.status(now).consent.status, ConsentStatus::Active);
+        assert_eq!(joiner.status(now).consent.status, ConsentStatus::Active);
+        assert!(offerer.probe_stats().responses_received >= 20);
+        assert!(joiner.probe_stats().responses_received >= 20);
     }
 }

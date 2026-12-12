@@ -4,6 +4,18 @@
 **Status**: agent default — pending operator ratification
 **Deciders**: agent (no operator decision in-session)
 
+> **Shipped-surface note (2026-12-11, gap-audit A8):** `vallum-carrier` shipped as
+> *pure buffer codecs* — `lwo`, `segment`, `ss`, `stream` (`carrier/src/lib.rs`).
+> The runtime surfaces this ADR describes (`config.rs` carrier-aware budget,
+> `TcpTransport`/`AutoTransport`, a `Carrier::wire_overhead()` method,
+> `tests/gate.rs`, `carrier_overhead.rs`) are **not** present in the protocol
+> crates; per ADR-0059 they are product-side or unshipped. The wire-overhead
+> constants that do exist live in the codec modules (`ss` nonce+tag,
+> `stream::FRAME_LEN_SIZE`/`MAX_FRAME`). Full reconciliation of this ADR's text
+> with the shipped surface is deferred as a documentation task (not a security
+> defect); the outer-budget/MTU behavior itself is covered by the tunnel
+> segmentation tests.
+
 ## Context
 
 Issue #52 closes the carriers audit. Two independent gaps motivated it:

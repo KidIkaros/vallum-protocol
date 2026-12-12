@@ -212,3 +212,71 @@ fn unknown_or_removed_peer_mutations_return_unknown_peer() {
     );
     assert_eq!(device.finalize_identity(id), Err(ConfigError::UnknownPeer));
 }
+
+/// Build a data datagram with a bogus sender index and an opaque ciphertext
+/// field of `ct_len` bytes. It parses and dispatches as `Data` but resolves to
+/// no session — exactly the shape of a stale or spoofed re-init trigger.
+fn reinit_trigger(suite_id: u16, ct_len: usize) -> Vec<u8> {
+    let header = vallum_core::MessageHeader {
+        version: vallum_core::PROTOCOL_VERSION,
+        message_type: vallum_core::MessageType::Data,
+        suite_id,
+        sender_index: 0xDEAD_BEEF,
+    };
+    let mut builder = vallum_core::MessageBuilder::new(header);
+    if ct_len > 0 {
+        builder.field(0x0040, &vec![0u8; ct_len]).unwrap(); // DATA_CT
+    }
+    builder.finish().unwrap()
+}
+
+/// Passive re-init reflection is bounded by the device-wide temporal gate, not
+/// a per-packet byte ratio: a flood of tiny datagrams from many spoofed sources
+/// elicits at most one InitHello per interval across the whole device, so
+/// aggregate amplification stays ~InitHello/15s (RFC 8085 §3.1.5 circuit
+/// breaker). A per-packet 3x byte gate would instead break legitimate recovery
+/// from small packets — the common restart shape — so it is deliberately not
+/// used; the temporal gate is the bound.
+#[test]
+fn a_spoofed_source_flood_cannot_amplify_beyond_the_device_wide_reinit_gate() {
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
+    let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
+    let peer = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("peer identity");
+    // No `with_endpoint`: the peer is the endpoint-less fallback a spoofed
+    // unknown-index datagram would otherwise turn into a reflector.
+    let mut device = Device::new(
+        Arc::clone(&suite),
+        me,
+        vec![PeerConfig::new("laptop", peer.to_peer())],
+        &mut ZeroRng,
+        0,
+    )
+    .expect("device");
+    let local: SocketAddr = "192.0.2.1:51820".parse().unwrap();
+    let sid = suite.suite_id();
+    let wall = Tai64n::from_unix(1_700_000_000, 0);
+
+    // Ten different spoofed sources, header-only triggers, all inside one
+    // 15s interval: exactly one offer survives the device-wide gate.
+    let mut sends = 0;
+    for i in 0..10u64 {
+        let source: SocketAddr = format!("203.0.113.{}:51820", i + 1).parse().unwrap();
+        let actions = device.handle(
+            Clock::new(1_000, wall),
+            Event::Datagram {
+                source,
+                local,
+                bytes: reinit_trigger(sid, 0),
+            },
+            &mut ZeroRng,
+        );
+        sends += actions
+            .iter()
+            .filter(|a| matches!(a, Action::Send { .. }))
+            .count();
+    }
+    assert_eq!(
+        sends, 1,
+        "the device-wide gate must grant one offer per interval, whatever the source count"
+    );
+}

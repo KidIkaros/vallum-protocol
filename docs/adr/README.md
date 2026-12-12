@@ -20,3 +20,7 @@ These ADRs govern the **Vallum Protocol** crates and wire contracts preserved wh
 | [ADR-0064](0064-reach-path-validation-state-machine.md) | Reach path validation, nomination, and migration state machine |
 | [ADR-0065](0065-tunnel-endpoint-validation-composition.md) | Tunnel endpoint validation composition boundary |
 | [ADR-0066](0066-suite-0x0007-preferred-default.md) | Suite `0x0007` becomes the preferred default (ECC incident re-weighting) |
+| [ADR-0067](0067-byte-axis-usage-limits-epoch-sizing.md) | Byte-axis usage limits and epoch sizing |
+| [ADR-0068](0068-consent-sustainability-and-revalidation.md) | Consent sustainability and same-tuple revalidation |
+| [ADR-0069](0069-handshake-round-trip-endpoint-evidence.md) | Handshake round-trip as endpoint evidence |
+| [ADR-0070](0070-reinit-reflection-bound-and-candidate-egress-policy.md) | Passive re-init reflection bound and candidate egress policy |

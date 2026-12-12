@@ -24,8 +24,8 @@ impl Device {
             MessageType::InitHello => {
                 self.on_init_hello(clock, source, &message, bytes, rng, out);
             }
-            MessageType::RespHello => self.on_resp_hello(clock, source, bytes, out),
-            MessageType::InitConf => self.on_init_conf(clock, source, bytes, out),
+            MessageType::RespHello => self.on_resp_hello(clock, source, local, bytes, out),
+            MessageType::InitConf => self.on_init_conf(clock, source, local, bytes, out),
             MessageType::Data => self.on_data(clock, source, local, bytes, rng, out),
             MessageType::CookieReply => self.on_cookie_reply(&message, out),
             // Identity documents travel out of band: P3 carries the signature

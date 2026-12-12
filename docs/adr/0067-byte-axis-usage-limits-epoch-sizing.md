@@ -47,8 +47,8 @@ exactly when the key does — no reset logic, no drift window.
 ## Why 4 GiB — the exposure-granularity argument
 
 This is **not** a cryptographic-exhaustion bound. Message count and time both
-bind long before Poly1305 wear is measurable at these volumes. It is an
-exposure-granularity bound:
+bind long before ChaCha20-BLAKE3 tag wear is measurable at these volumes. It is
+an exposure-granularity bound:
 
 | Rate | Epoch lifetime at 4 GiB | vs. time discipline (120 s) |
 |---|---|---|

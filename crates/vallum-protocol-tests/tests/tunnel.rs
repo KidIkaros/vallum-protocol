@@ -397,6 +397,24 @@ fn endpoint(text: &str) -> SocketAddr {
     SocketAddr::from_str(text).expect("a valid endpoint")
 }
 
+/// Rewrite the outer source of the first datagram of `kind` in a host's inbox,
+/// returning its length. Models an on-path source rewrite: the ciphertext is
+/// untouched and still authenticates.
+fn rewrite_source(net: &mut Net, host: usize, kind: MessageType, new_source: SocketAddr) -> usize {
+    let items: Vec<_> = net.hosts[host].inbox.drain(..).collect();
+    let mut len = None;
+    for (source, bytes) in items {
+        let matches = Message::parse(&bytes).is_ok_and(|m| m.message_type() == kind);
+        if matches && len.is_none() {
+            len = Some(bytes.len());
+            net.hosts[host].inbox.push_back((new_source, bytes));
+        } else {
+            net.hosts[host].inbox.push_back((source, bytes));
+        }
+    }
+    len.expect("a datagram of the rewritten kind in flight")
+}
+
 /// A minimal, well-formed IPv4/UDP packet.
 ///
 /// Only the fields the tunnel reads are meaningful: the version nibble, the two
@@ -941,6 +959,96 @@ fn authenticated_data_on_a_new_tuple_requires_validation_before_roaming() {
         vallum_tunnel::InboundCounterGapLossEstimate::default(),
         "an IP-change migration must reset the path-scoped inbound estimate"
     );
+}
+
+#[test]
+fn a_confirmation_from_an_unchallenged_tuple_does_not_commit_the_endpoint() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"before"));
+    net.settle();
+    let a_peer = net.hosts[1].peer_id();
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
+
+    // The client restarts and re-initiates. The responder answers at the
+    // InitHello's source; the confirmation is then redirected to arrive from a
+    // different tuple. It proves the key, but not that path (ADR-0065 §3).
+    net.advance(10_000);
+    let replacement = two_hosts().hosts.into_iter().next().expect("a host");
+    net.hosts[0] = Host::new(replacement.device, endpoint(A_EP), 0xAAAA);
+    net.outbound(0, ipv4(A_IP, B_IP, b"after"));
+    net.pump(1); // InitHello reaches the responder, RespHello comes back
+    net.pump(1); // RespHello consumed; InitConf reaches the responder's inbox
+    let redirected = endpoint("10.0.0.8:51821");
+    let conf_len = rewrite_source(&mut net, 1, MessageType::InitConf, redirected);
+    net.hosts[1].validation_required.clear();
+    net.pump(1);
+
+    // The session installs — the key is proven — but the endpoint stays put
+    // and the host is asked to validate the new tuple before traffic moves.
+    assert_eq!(net.hosts[1].device.epoch(a_peer), Some(1));
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
+    assert_eq!(
+        net.hosts[1].validation_required,
+        vec![(a_peer, redirected, endpoint(B_EP), conf_len)]
+    );
+
+    // Explicit validation, not authentication, commits the tuple.
+    let clock = net.clock();
+    let entry = &mut net.hosts[1];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: a_peer,
+            local: endpoint(B_EP),
+            source: redirected,
+        },
+        &mut entry.rng,
+    );
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(redirected));
+}
+
+#[test]
+fn a_rekey_answered_from_a_changed_tuple_does_not_commit_the_endpoint() {
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"before"));
+    net.settle();
+    let b_peer = net.hosts[0].peer_id();
+    assert_eq!(net.hosts[0].device.endpoint(b_peer), Some(endpoint(B_EP)));
+
+    // Restart the client so it initiates a fresh handshake at the configured
+    // endpoint, then rewrite the answer's outer source: the peer proves the
+    // key from a tuple we never dialled.
+    net.advance(10_000);
+    let replacement = two_hosts().hosts.into_iter().next().expect("a host");
+    net.hosts[0] = Host::new(replacement.device, endpoint(A_EP), 0xAAAA);
+    net.outbound(0, ipv4(A_IP, B_IP, b"rekey"));
+    net.pump(1); // InitHello reaches the server; RespHello reaches the client's inbox
+    let migrated = endpoint("10.0.0.9:51822");
+    let resp_len = rewrite_source(&mut net, 0, MessageType::RespHello, migrated);
+    net.hosts[0].validation_required.clear();
+    net.pump(1);
+
+    // The session installs, but the dialled endpoint is retained until Reach
+    // validates the tuple the answer actually came from.
+    assert_eq!(net.hosts[0].device.epoch(b_peer), Some(1));
+    assert_eq!(net.hosts[0].device.endpoint(b_peer), Some(endpoint(B_EP)));
+    assert_eq!(
+        net.hosts[0].validation_required,
+        vec![(b_peer, migrated, endpoint(A_EP), resp_len)]
+    );
+
+    let clock = net.clock();
+    let entry = &mut net.hosts[0];
+    let _ = entry.device.handle(
+        clock,
+        Event::EndpointValidated {
+            peer: b_peer,
+            local: endpoint(A_EP),
+            source: migrated,
+        },
+        &mut entry.rng,
+    );
+    assert_eq!(net.hosts[0].device.endpoint(b_peer), Some(migrated));
 }
 
 #[test]

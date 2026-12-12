@@ -292,6 +292,7 @@ fn loss_ppm(aged_out: u64, received: u64) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vallum_core::REPLAY_WINDOW;
 
     /// Most test counters are far inside the window, where zero is the floor.
     fn observe(
@@ -359,20 +360,24 @@ mod tests {
         assert_eq!(estimator.estimate().unresolved_counter_gaps, 1);
         assert_eq!(estimator.estimate().aged_out_gaps, 0);
 
-        // Counter zero becomes unacceptable exactly when highest reaches 255:
-        // `0 + REPLAY_WINDOW <= 255 + 1`. Before that it is reordering evidence.
-        observe_many(&mut estimator, 0, 2..254);
+        // Counter zero becomes unacceptable exactly when highest reaches
+        // REPLAY_WINDOW - 1: `0 + REPLAY_WINDOW <= (W - 1) + 1`. Before that
+        // it is reordering evidence.
+        observe_many(&mut estimator, 0, 2..(REPLAY_WINDOW - 2));
         assert_eq!(estimator.estimate().unresolved_counter_gaps, 1);
         assert_eq!(estimator.estimate().aged_out_gaps, 0);
-        observe(&mut estimator, 0, 254, false);
+        observe(&mut estimator, 0, REPLAY_WINDOW - 2, false);
         assert_eq!(estimator.estimate().unresolved_counter_gaps, 1);
-        observe_with_floor(&mut estimator, 0, 255, 1, false);
+        observe_with_floor(&mut estimator, 0, REPLAY_WINDOW - 1, 1, false);
 
         let estimate = estimator.estimate();
         assert_eq!(estimate.unresolved_counter_gaps, 0);
         assert_eq!(estimate.aged_out_gaps, 1);
-        assert_eq!(estimate.authenticated_received, 255);
-        assert_eq!(estimate.estimated_loss_ppm, Some(3_906));
+        assert_eq!(estimate.authenticated_received, REPLAY_WINDOW - 1);
+        // One aged-out gap among W-1 received, rounded to the nearest ppm.
+        let expected_ppm =
+            ((1_000_000u128 + u128::from(REPLAY_WINDOW) / 2) / u128::from(REPLAY_WINDOW)) as u32;
+        assert_eq!(estimate.estimated_loss_ppm, Some(expected_ppm));
     }
 
     #[test]

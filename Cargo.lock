@@ -1293,8 +1293,8 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "origin-crypto-sdk"
-version = "0.15.1"
-source = "git+https://github.com/KidIkaros/OriginSDK.git?tag=v0.15.1#c630ff86b194bdaa666747bebc468aacf43426c3"
+version = "0.17.0"
+source = "git+https://github.com/KidIkaros/OriginSDK.git?tag=v0.17.0#f6ae64946cf71c1d7edde2e4974d6e64c8e62225"
 dependencies = [
  "argon2",
  "blake3",

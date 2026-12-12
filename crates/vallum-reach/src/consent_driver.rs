@@ -41,6 +41,8 @@ pub enum ConsentDriverAction {
     },
     /// Consent expired; ordinary traffic must stop pending fresh path validation.
     ConsentExpired,
+    /// A revalidation probe on the same exact tuple restored expired consent.
+    ConsentRestored,
 }
 
 /// Sans-IO wire driver for one consent-freshness context.
@@ -101,6 +103,14 @@ impl<'a> ConsentProbeDriver<'a> {
         self.encode_actions(actions)
     }
 
+    /// Begin revalidating expired consent on the same exact tuple.
+    ///
+    /// See [`ConsentFreshness::begin_revalidation`]. The host must keep
+    /// ordinary traffic paused until [`ConsentDriverAction::ConsentRestored`].
+    pub fn begin_revalidation(&mut self, now_ms: u64) -> bool {
+        self.freshness.begin_revalidation(now_ms)
+    }
+
     /// Process one inbound UDP datagram observed on exact tuple `local`/`remote`.
     ///
     /// Unauthenticated, malformed, wrong-domain, or wrong-direction datagrams
@@ -153,6 +163,9 @@ impl<'a> ConsentProbeDriver<'a> {
                 }
                 ConsentAction::ConsentExpired => {
                     out.push(ConsentDriverAction::ConsentExpired);
+                }
+                ConsentAction::ConsentRestored => {
+                    out.push(ConsentDriverAction::ConsentRestored);
                 }
             }
         }

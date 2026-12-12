@@ -33,13 +33,23 @@ pub struct MigrationConfig {
     pub max_rto_ms: u64,
     /// Maximum transmissions of one migration challenge, counting the initial send.
     pub max_attempts: u8,
-    /// Maximum migration validations started in one path session.
+    /// Maximum migration validations started between successful commits.
+    ///
+    /// A successful commit resets this budget: it bounds consecutive failed
+    /// validations, not the lifetime of a long-lived roaming session.
     pub max_validations: u8,
     /// Maximum unvalidated remote tuples retained for byte accounting.
     pub max_tracked_tuples: usize,
-    /// Maximum migration/freshness-domain challenges answered for one remote tuple.
+    /// Maximum migration/freshness-domain challenges answered for one remote
+    /// tuple between successful commits.
+    ///
+    /// Challenges arriving on the active exact tuple are exempt: they are
+    /// continuous RFC 7675 consent renewal on an already-validated path, not
+    /// unvalidated tuples consuming echo credit. Rate spacing and the 3x byte
+    /// budget still apply to them.
     pub max_answered_challenges_per_tuple: usize,
-    /// Maximum migration/freshness-domain challenges answered in one session.
+    /// Maximum migration/freshness-domain challenges answered in one session
+    /// between successful commits, excluding active-path consent renewal.
     pub max_answered_challenges_session: usize,
     /// Minimum spacing between answered challenges from one remote tuple.
     pub min_answered_challenge_interval_ms: u64,
@@ -148,7 +158,8 @@ pub struct MigrationFailure {
 pub struct MigrationInspection {
     /// Current validation phase.
     pub phase: MigrationPhase,
-    /// Number of validation transactions started in this selected-path session.
+    /// Number of validation transactions started since the last successful
+    /// commit (a successful commit resets this burst budget).
     pub validation_attempts: u8,
     /// Maximum validation transactions configured for this selected-path session.
     pub max_validations: u8,
@@ -468,6 +479,13 @@ impl MigrationValidator {
                 self.active_epoch = done.epoch;
                 self.active_exact_id = done.exact_id;
                 self.outstanding = None;
+                // A successful commit re-proves the peer is alive and
+                // reachable: the validation and echo budgets are burst bounds
+                // between successes, not lifetime caps. A mobile peer roams
+                // more than eight times in a long session; without this reset
+                // roaming would silently stop working once the caps filled.
+                self.validation_attempts = 0;
+                self.answered_challenges_session = 0;
                 out.push(MigrationAction::MigrationSucceeded {
                     epoch: done.epoch,
                     local: candidate_local,
@@ -476,7 +494,19 @@ impl MigrationValidator {
                 });
             }
             PathProbeKind::Challenge => {
-                if self.admit_challenge(remote, now_ms) {
+                // RFC 7675 consent is continuous: a challenge arriving on the
+                // active exact tuple is the peer re-proving a path we already
+                // validated, not an unknown tuple asking for echo credit. The
+                // lifetime echo caps bound work for *unvalidated* tuples;
+                // applying them to the active path would stop consent renewal
+                // after a handful of refreshes and let a healthy path expire
+                // mid-session. Rate spacing and the 3x byte budget still apply
+                // to every echo, active or not. The inbound tuple is already
+                // in the receiver's local/remote perspective — the same order
+                // active_endpoints reports.
+                let (active_local, active_remote) = self.active_endpoints();
+                let on_active_path = local == active_local && remote == active_remote;
+                if self.admit_challenge(remote, now_ms, on_active_path) {
                     if self.budget_allows(remote) {
                         self.charge_remote(remote);
                         out.push(MigrationAction::SendProbe {
@@ -618,8 +648,10 @@ impl MigrationValidator {
         }
     }
 
-    fn admit_challenge(&mut self, remote: SocketAddr, now_ms: u64) -> bool {
-        if self.answered_challenges_session >= self.config.max_answered_challenges_session {
+    fn admit_challenge(&mut self, remote: SocketAddr, now_ms: u64, on_active_path: bool) -> bool {
+        if !on_active_path
+            && self.answered_challenges_session >= self.config.max_answered_challenges_session
+        {
             return false;
         }
         let index = self
@@ -630,7 +662,7 @@ impl MigrationValidator {
             .and_then(|index| self.answered_by_tuple.get(index).copied())
             .map(|(_, count, last)| (count, last))
             .unwrap_or((0, None));
-        if count >= self.config.max_answered_challenges_per_tuple {
+        if !on_active_path && count >= self.config.max_answered_challenges_per_tuple {
             return false;
         }
         let ready = last.map_or(0, |last| {
@@ -640,7 +672,9 @@ impl MigrationValidator {
             return false;
         }
         if let Some(index) = index {
-            self.answered_by_tuple[index].1 += 1;
+            if !on_active_path {
+                self.answered_by_tuple[index].1 += 1;
+            }
             self.answered_by_tuple[index].2 = Some(now_ms);
         } else {
             if self.answered_by_tuple.len() >= self.config.max_tracked_tuples {
@@ -653,9 +687,12 @@ impl MigrationValidator {
                     self.answered_by_tuple.remove(oldest);
                 }
             }
-            self.answered_by_tuple.push((remote, 1, Some(now_ms)));
+            self.answered_by_tuple
+                .push((remote, usize::from(!on_active_path), Some(now_ms)));
         }
-        self.answered_challenges_session += 1;
+        if !on_active_path {
+            self.answered_challenges_session += 1;
+        }
         true
     }
 }
@@ -1004,5 +1041,108 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn active_path_consent_challenges_are_answered_beyond_lifetime_caps() {
+        let mut validator = validator(ReachRole::Offerer);
+        // The peer's consent context uses its own direction-specific exact-path
+        // id, so its renewal challenges arrive on the active tuple carrying a
+        // foreign identifier. RFC 7675 consent is continuous: these echoes must
+        // not consume the unvalidated-tuple lifetime caps.
+        let probe = PathProbe {
+            kind: PathProbeKind::Challenge,
+            transaction: [7u8; PATH_PROBE_TRANSACTION_LEN],
+            pair_id: [8u8; 16],
+        };
+        for round in 0..40u64 {
+            let now_ms = 1_000 + round * 100;
+            let actions = validator.on_probe(&probe, offerer_addr(), joiner_addr(), now_ms);
+            assert_eq!(actions.len(), 1, "consent echo {round} must not be capped");
+            assert!(matches!(
+                actions[0],
+                MigrationAction::SendProbe {
+                    kind: PathProbeKind::Response,
+                    identifier,
+                    ..
+                } if identifier == [8u8; 16]
+            ));
+        }
+    }
+
+    #[test]
+    fn unknown_tuple_echo_caps_still_enforced() {
+        let mut validator = validator(ReachRole::Offerer);
+        let probe = PathProbe {
+            kind: PathProbeKind::Challenge,
+            transaction: [7u8; PATH_PROBE_TRANSACTION_LEN],
+            pair_id: [8u8; 16],
+        };
+        let remote = addr("198.51.100.8:5000");
+        for round in 0..8u64 {
+            let actions = validator.on_probe(&probe, offerer_addr(), remote, 1_000 + round * 100);
+            assert_eq!(actions.len(), 1);
+        }
+        // The ninth answer to the same unvalidated tuple exceeds the per-tuple
+        // cap: the active-path exemption must not leak to unknown tuples.
+        assert!(validator
+            .on_probe(&probe, offerer_addr(), remote, 1_800)
+            .is_empty());
+    }
+
+    #[test]
+    fn successful_commit_resets_validation_and_echo_budgets() {
+        let mut validator = validator(ReachRole::Offerer);
+        // Seven consecutive failed validations fill the burst budget.
+        for round in 0..7u64 {
+            let remote = addr(&format!("198.51.100.{}:5000", round + 1));
+            let now_ms = round * 10_000;
+            let actions = trigger(&mut validator, remote, 100, now_ms);
+            assert!(matches!(
+                actions[0],
+                MigrationAction::SendProbe {
+                    kind: PathProbeKind::Challenge,
+                    ..
+                }
+            ));
+            let expired = validator.poll(now_ms + 4_000);
+            assert_eq!(expired, vec![MigrationAction::MigrationFailed { remote }]);
+        }
+        assert_eq!(validator.inspection(70_000).validation_attempts, 7);
+
+        // The eighth validation succeeds and must reset the burst budget.
+        let remote = addr("198.51.100.8:5000");
+        let actions = trigger(&mut validator, remote, 100, 70_000);
+        let MigrationAction::SendProbe {
+            transaction,
+            identifier,
+            ..
+        } = actions[0]
+        else {
+            panic!("migration trigger must emit a challenge")
+        };
+        let response = PathProbe {
+            kind: PathProbeKind::Response,
+            transaction,
+            pair_id: identifier,
+        };
+        let committed = validator.on_probe(&response, offerer_addr(), remote, 70_100);
+        assert!(matches!(
+            committed[0],
+            MigrationAction::MigrationSucceeded { .. }
+        ));
+        assert_eq!(validator.inspection(70_100).validation_attempts, 0);
+
+        // A ninth validation can start again after the reset; without it a
+        // long-lived roaming peer would silently stop roaming after eight.
+        let next = addr("198.51.100.9:5000");
+        let actions = trigger(&mut validator, next, 100, 80_000);
+        assert!(matches!(
+            actions[0],
+            MigrationAction::SendProbe {
+                kind: PathProbeKind::Challenge,
+                ..
+            }
+        ));
     }
 }
