@@ -714,6 +714,99 @@ mod tests {
     }
 
     #[test]
+    fn symmetric_expiry_revalidates_both_directions_over_the_wire() {
+        // The canonical NAT-reboot shape: BOTH sides lapse consent at the same
+        // time — each host pauses, each begins revalidation. Restoration
+        // depends on each side's migration echo responder still answering the
+        // other's probes even though its own consent is expired: echo
+        // admission keys on the committed exact tuple, never on consent state.
+        let suite = Suite::PostLatticeDual;
+        let key = [47u8; 32];
+        let b = addr("192.0.2.1:4000");
+        let a = addr("192.0.2.2:4000");
+        let mut offerer = driver(&suite, &key, ReachRole::Offerer, b, a);
+        let mut joiner = driver(&suite, &key, ReachRole::Joiner, a, b);
+        let mut rng = TestRng(1);
+
+        for expired in [
+            offerer.poll(&mut rng, 31_000).expect("offerer expiry poll"),
+            joiner.poll(&mut rng, 31_000).expect("joiner expiry poll"),
+        ] {
+            assert!(expired
+                .iter()
+                .any(|action| matches!(action, SelectedPathAction::ConsentExpired)));
+        }
+
+        assert!(offerer.begin_consent_revalidation(31_000));
+        assert!(joiner.begin_consent_revalidation(31_000));
+
+        let freshness_challenge = |actions: &[SelectedPathAction]| {
+            actions.iter().find_map(|action| match action {
+                SelectedPathAction::SendProbe {
+                    purpose: SelectedProbePurpose::Freshness,
+                    bytes,
+                    ..
+                } => Some(*bytes),
+                _ => None,
+            })
+        };
+        let echo = |actions: &[SelectedPathAction]| {
+            actions.iter().find_map(|action| match action {
+                SelectedPathAction::SendProbe {
+                    purpose: SelectedProbePurpose::Migration,
+                    bytes,
+                    ..
+                } => Some(*bytes),
+                _ => None,
+            })
+        };
+
+        let c_offerer = freshness_challenge(
+            &offerer
+                .poll(&mut rng, 31_000)
+                .expect("offerer revalidation poll"),
+        )
+        .expect("offerer must emit a revalidation challenge");
+        let c_joiner = freshness_challenge(
+            &joiner
+                .poll(&mut rng, 31_000)
+                .expect("joiner revalidation poll"),
+        )
+        .expect("joiner must emit a revalidation challenge");
+
+        // Each side, itself expired and paused, still echoes the other's
+        // challenge on the committed exact tuple.
+        let r_joiner = echo(
+            &offerer
+                .on_datagram(b, a, &c_joiner, 31_001)
+                .expect("offerer echo input"),
+        )
+        .expect("expired offerer must still echo the joiner's challenge");
+        let r_offerer = echo(
+            &joiner
+                .on_datagram(a, b, &c_offerer, 31_001)
+                .expect("joiner echo input"),
+        )
+        .expect("expired joiner must still echo the offerer's challenge");
+
+        let restored_offerer = offerer
+            .on_datagram(b, a, &r_offerer, 31_100)
+            .expect("offerer restore input");
+        assert!(restored_offerer
+            .iter()
+            .any(|action| matches!(action, SelectedPathAction::ConsentRestored)));
+        let restored_joiner = joiner
+            .on_datagram(a, b, &r_joiner, 31_100)
+            .expect("joiner restore input");
+        assert!(restored_joiner
+            .iter()
+            .any(|action| matches!(action, SelectedPathAction::ConsentRestored)));
+
+        assert_eq!(offerer.status(31_100).consent.status, ConsentStatus::Active);
+        assert_eq!(joiner.status(31_100).consent.status, ConsentStatus::Active);
+    }
+
+    #[test]
     fn consent_renews_continuously_on_the_active_path() {
         let suite = Suite::PostLatticeDual;
         let key = [44u8; 32];

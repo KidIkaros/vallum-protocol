@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed — code review pass on the v0.5.0 hardening surface
+
+- **`vallum-reach` consent revalidation can no longer be deferred by data-inactive marks**: `ConsentFreshness::set_data_active(false)` previously cleared the pending challenge schedule unconditionally — including during revalidation, where challenges are documented to be independent of `data_active`. A host that marked data inactive after beginning revalidation (or repeatedly, as an idle-sync tick would) silently deferred the only probes that could restore the path. The schedule is now preserved while revalidating; regression coverage pins it.
+- **Symmetric-expiry revalidation is now pinned by a wire-level regression test**: both sides lapsing consent simultaneously — the canonical NAT-reboot shape — restore each other because echo admission keys on the committed exact tuple, never on consent state. The property held structurally but only the asymmetric case was covered.
+
 ### Changed — audit re-scope to v0.5.0 / origin-crypto-sdk v0.19.0
 
 - `AUDIT_SCOPE.md` and `docs/AUDITOR_RFP.md` re-pinned from the obsolete v0.1.1 / v0.14.1 audit target to v0.5.0 / v0.19.0, discharging the re-scope obligation ADR-0071 recorded. All SLOC figures re-measured at the new pins with the original methodology (validated by exact reproduction of the v0.1.1/v0.14.1 figures first). Scope changes that matter: `vallum-reach` (5,804 non-test SLOC — the CPace pairing root of trust and the consent/validation machinery, did not exist at the original pin) enters scope at P0; the upstream `sntrup761` surface shrinks to 1,737 non-test SLOC after upstream's dead-code debris removal; the priority questions gain the CPace pairing composition, the consent/migration/anti-amplification state machines, and FN-DSA format discipline. Experimental feature-gated upstream constructions (FAEST, SLH-DSA category-3/5, atomguard) are explicitly out of scope.

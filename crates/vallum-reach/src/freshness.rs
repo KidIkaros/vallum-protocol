@@ -287,9 +287,15 @@ impl ConsentFreshness {
     ///
     /// Freshness challenges are required only while data is active. Existing
     /// valid responses still renew consent while the path is inactive.
+    ///
+    /// During revalidation the challenge schedule is deliberately independent
+    /// of `data_active` (see [`Self::begin_revalidation`]), so marking data
+    /// inactive does not clear it: a host that pauses ordinary traffic on
+    /// expiry must not be able to accidentally defer the very probes that
+    /// could restore the path.
     pub fn set_data_active(&mut self, active: bool) {
         self.data_active = active;
-        if !active {
+        if !active && !self.revalidating {
             self.next_challenge_ms = None;
         }
     }
@@ -971,5 +977,28 @@ mod tests {
         assert!(c.begin_revalidation(62_000));
         let second = c.poll(&mut rng, 62_000);
         assert!(matches!(second[0], ConsentAction::SendProbe { .. }));
+    }
+
+    #[test]
+    fn data_inactive_marks_during_revalidation_do_not_defer_the_probes() {
+        let mut c = fixture(ReachRole::Offerer);
+        let mut rng = TestRng(1);
+        assert_eq!(
+            c.poll(&mut rng, 31_000),
+            vec![ConsentAction::ConsentExpired]
+        );
+
+        assert!(c.begin_revalidation(31_000));
+        // The host pausing ordinary traffic — possibly repeatedly, as an
+        // idle-sync tick would — must not defer the revalidation schedule:
+        // the probes are the only way back onto the path.
+        c.set_data_active(false);
+        c.set_data_active(false);
+        let probe = c.poll(&mut rng, 31_000);
+        assert!(
+            matches!(probe[0], ConsentAction::SendProbe { .. }),
+            "revalidation probe must fire immediately despite data-inactive marks"
+        );
+        assert_eq!(c.next_wake_ms(), Some(36_000));
     }
 }
