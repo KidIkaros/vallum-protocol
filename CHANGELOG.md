@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added — positioning analysis and enrolment-oracle decision record
+
+- **`docs/POSITIONING.md`**: a landscape-dated competitive analysis of the post-quantum tunnel space post-December-2026 (NSA advisory, WireGuard v2 announcement, Tailscale hybrid deployment, Nebula/ZeroTier-Quantum/OpenVPN/IKEv2 postures), recording what vallum wins, what it loses, and the supersession map — including corrections of two positioning claims that did not survive measurement. Analysis only; commits nothing.
+- **[ADR-0072](docs/adr/0072-reach-enrolment-oracle.md)**: proposed, pending operator ratification — Reach's enrolment layer is contractually data-plane-agnostic (dependency direction + opaque payloads + no cross-protocol key reuse), oracle/feeder implementation deferred behind explicit triggers, the PSK-feeder variant declined as occupied territory.
+
+## [0.5.2] - 2026-12-13
+
 ### Added — deliberate-rebind re-establishment (ADR-0073)
 
 - **`Event::LocalTransportRebound`**: the host's report that its local transport tuple changed (a runtime listen-port/fwmark rebind). The device answers with fresh handshakes toward every peer whose endpoint is known, emitted through the new socket by construction, so the ADR-0069 handshake evidence chain re-commits both sides on the tuples actually used — recovering in one round trip what previously blackholed until session expiry. Peers with no known endpoint are not dialled; handshakes already in flight self-heal through their retransmission timer. The event itself commits nothing, no migration-security invariant is weakened, and the wire format is untouched: mixed-version peers interoperate, with the older side simply never sending it. Integration coverage in `tunnel.rs`: rebind recovery end-to-end on the new tuple (including the responder's commit), the undialable no-endpoint peer, and the no-double-initiation guard.
@@ -14,10 +21,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **`on_init_conf` intake is keyed to the in-flight response's own index, not the peer**: a retransmitted `InitConf` from a *completed* handshake names the installed session's index, which resolves to the same peer — and previously consumed whatever handshake state was there, failing `WrongReceiverIndex` and killing the healthy attempt (or evaporating an initiating state outright). Because the initiator retransmits its confirmation until data comes back, any silent-responder deployment overlapped stragglers with the next rekey as a matter of course. Stragglers are now dropped before any state is touched; only a confirmation for the live response is processed. Surfaced by the ADR-0073 rebind tests; independent of them.
 
-### Added — positioning analysis and enrolment-oracle decision record
-
-- **`docs/POSITIONING.md`**: a landscape-dated competitive analysis of the post-quantum tunnel space post-December-2026 (NSA advisory, WireGuard v2 announcement, Tailscale hybrid deployment, Nebula/ZeroTier-Quantum/OpenVPN/IKEv2 postures), recording what vallum wins, what it loses, and the supersession map — including corrections of two positioning claims that did not survive measurement. Analysis only; commits nothing.
-- **[ADR-0072](docs/adr/0072-reach-enrolment-oracle.md)**: proposed, pending operator ratification — Reach's enrolment layer is contractually data-plane-agnostic (dependency direction + opaque payloads + no cross-protocol key reuse), oracle/feeder implementation deferred behind explicit triggers, the PSK-feeder variant declined as occupied territory.
 
 ## [0.5.1] - 2026-12-12
 
