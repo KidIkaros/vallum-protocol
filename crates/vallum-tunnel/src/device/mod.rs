@@ -230,6 +230,26 @@ pub enum Event {
         /// The newly validated remote endpoint.
         source: SocketAddr,
     },
+    /// The host rebound its local transport: every datagram from now on
+    /// leaves from a new local tuple, so the endpoint evidence every live
+    /// session was established under is stale on the peer's side.
+    ///
+    /// This is the deliberate-rebind recovery path. The host knows its own
+    /// socket swap; its peers cannot tell it apart from silence followed by
+    /// unvalidated traffic, which the data plane is deliberately forbidden
+    /// from acting on (ADR-0064). So the host says what happened and the
+    /// device answers with the only evidence that establishes endpoints:
+    /// fresh handshakes, one toward each peer whose endpoint is known,
+    /// emitted from the new tuple. The handshake evidence chain (ADR-0069)
+    /// then re-commits both sides on the tuples the exchange actually used.
+    /// Nothing is committed by this event itself, and a peer with no known
+    /// endpoint is undialable here exactly as it was before — it must call
+    /// us, and its initiation is accepted on arrival as ever.
+    ///
+    /// A handshake already in flight is left alone: its retransmission timer
+    /// fires within seconds and the retransmit leaves through the new
+    /// socket, so it self-heals without doubling the initiation burst.
+    LocalTransportRebound,
     /// Time has passed; evaluate timers and release anything held.
     ///
     /// Any event runs the timer pass; a bare tick is what a caller sends when
@@ -1041,6 +1061,14 @@ impl Device {
                         peer.endpoint = Some(source);
                         peer.endpoint_local = Some(local);
                     }
+                }
+            }
+            Event::LocalTransportRebound => {
+                for index in 0..self.peers.len() {
+                    if self.peers[index].removed || self.peers[index].endpoint.is_none() {
+                        continue;
+                    }
+                    self.start_handshake(index, None, clock, rng, &mut out);
                 }
             }
             Event::Tick => {}

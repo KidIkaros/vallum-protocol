@@ -1007,6 +1007,146 @@ fn a_confirmation_from_an_unchallenged_tuple_does_not_commit_the_endpoint() {
     assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(redirected));
 }
 
+/// Fire the rebind event on `host` inside `net`, routing whatever it emits —
+/// the harness dance `outbound` performs, for an event with no payload.
+fn fire_rebind(net: &mut Net, host: usize) {
+    let clock = net.clock();
+    let actions = {
+        let entry = &mut net.hosts[host];
+        entry
+            .device
+            .handle(clock, Event::LocalTransportRebound, &mut entry.rng)
+    };
+    let sends = net.record(host, actions);
+    net.route_sends(sends);
+}
+
+/// Count the datagrams of one wire type a host has been handed to send.
+fn sent_of_type(net: &Net, host: usize, kind: MessageType) -> usize {
+    net.hosts[host]
+        .sent
+        .iter()
+        .filter(|bytes| Message::parse(bytes).is_ok_and(|message| message.message_type() == kind))
+        .count()
+}
+
+#[test]
+fn a_deliberate_rebind_reestablishes_sessions_on_the_new_tuple() {
+    // The runtime-rebind contract (product ADR-0003): the operator moves the
+    // listen port under a live tunnel and the tunnel must survive. Passive
+    // roaming cannot save it — the peer's data plane is fail-closed against
+    // unvalidated tuples by design — so the host reports the rebind and the
+    // device re-establishes: the handshake is the only evidence that commits
+    // endpoints (ADR-0069), and everything the rebinding host now sends
+    // originates at the new tuple, so the evidence chain completes honestly.
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"before"));
+    net.settle();
+    let a_peer = net.hosts[1].peer_id();
+    assert_eq!(net.hosts[1].device.epoch(a_peer), Some(0));
+    assert_eq!(net.hosts[1].device.endpoint(a_peer), Some(endpoint(A_EP)));
+
+    // A rebinds 51820 -> 51999 at runtime, some seconds after the session
+    // came up. The move is invisible to the wire except that everything A
+    // sends from now on sources at the new tuple — exactly what reassigning
+    // the harness endpoint models.
+    net.advance(5_000);
+    net.hosts[0].endpoint = endpoint("10.0.0.1:51999");
+    net.hosts[1].validation_required.clear();
+    let before = sent_of_type(&net, 0, MessageType::InitHello);
+    fire_rebind(&mut net, 0);
+
+    // The event itself commits nothing and dials exactly the peers whose
+    // endpoint is known — here the one peer, toward its committed endpoint.
+    assert_eq!(
+        sent_of_type(&net, 0, MessageType::InitHello),
+        before + 1,
+        "the rebind must emit exactly one fresh initiation for the one dialable peer"
+    );
+    assert_eq!(
+        net.hosts[0].device.endpoint(net.hosts[0].peer_id()),
+        Some(endpoint(B_EP)),
+        "the event itself moves no endpoint"
+    );
+
+    net.settle();
+
+    // Both sides re-established at the live session's successor epoch, and the
+    // responder's committed endpoint for A is the new tuple — committed by the
+    // handshake evidence chain, not by the event and not by data traffic.
+    assert_eq!(net.hosts[1].device.epoch(a_peer), Some(1));
+    assert_eq!(
+        net.hosts[1].device.endpoint(a_peer),
+        Some(endpoint("10.0.0.1:51999")),
+        "the handshake, answered and confirmed on the new tuple, must commit it"
+    );
+    assert!(
+        net.hosts[1].validation_required.is_empty(),
+        "a handshake that completes on its challenged tuple needs no validation"
+    );
+
+    // Traffic flows both ways across the re-established session.
+    net.outbound(0, ipv4(A_IP, B_IP, b"after"));
+    net.settle();
+    assert!(
+        net.hosts[1]
+            .delivered
+            .iter()
+            .any(|packet| packet.windows(5).any(|w| w == b"after")),
+        "A -> B did not recover after the rebind"
+    );
+    net.outbound(1, ipv4(B_IP, A_IP, b"back"));
+    net.settle();
+    assert!(
+        net.hosts[0]
+            .delivered
+            .iter()
+            .any(|packet| packet.windows(4).any(|w| w == b"back")),
+        "B -> A did not recover after the rebind"
+    );
+}
+
+#[test]
+fn a_rebind_dials_no_peer_whose_endpoint_was_never_learned() {
+    // B is the roaming side's responder: its peer has no configured endpoint,
+    // and before the first handshake nothing has been learned. A rebind of B's
+    // own socket cannot dial what was never known — the peer must call us, and
+    // its initiation is accepted when it arrives, as ever.
+    let net_a_moves = two_hosts();
+    let mut net = net_a_moves;
+    assert!(net.hosts[1]
+        .device
+        .endpoint(net.hosts[1].peer_id())
+        .is_none());
+    fire_rebind(&mut net, 1);
+    assert!(
+        net.hosts[1].sent.is_empty(),
+        "a peer with no known endpoint must not be dialled on a rebind"
+    );
+}
+
+#[test]
+fn a_rebind_does_not_double_a_handshake_already_in_flight() {
+    // An initiation is already on the wire when the rebind lands. Starting a
+    // second one would throw the first's index away and double the burst; the
+    // in-flight attempt is left alone because its retransmission timer fires
+    // within seconds and the retransmit leaves through the new socket.
+    let mut net = two_hosts();
+    net.outbound(0, ipv4(A_IP, B_IP, b"knock"));
+    let in_flight = sent_of_type(&net, 0, MessageType::InitHello);
+    assert_eq!(
+        in_flight, 1,
+        "the outbound packet should have driven one initiation"
+    );
+    net.hosts[0].endpoint = endpoint("10.0.0.1:51999");
+    fire_rebind(&mut net, 0);
+    assert_eq!(
+        sent_of_type(&net, 0, MessageType::InitHello),
+        in_flight,
+        "the in-flight handshake must not be duplicated"
+    );
+}
+
 #[test]
 fn a_rekey_answered_from_a_changed_tuple_does_not_commit_the_endpoint() {
     let mut net = two_hosts();

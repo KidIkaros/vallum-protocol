@@ -387,11 +387,22 @@ impl Device {
             return;
         };
         let index = peer_id.index();
-
+        // The confirmation must belong to the responding handshake currently in
+        // flight: its receiver index is the one we chose for that attempt. Any
+        // other receiver is a straggler — typically the initiator's retransmitted
+        // duplicate of a confirmation we already processed, whose index names the
+        // *installed session* and therefore still resolves to this peer. Taking
+        // the in-flight state out for it would kill a healthy handshake with a
+        // dead handshake's echo, so the straggler is dropped before anything is
+        // consumed. This is not a corner case: the initiator retransmits its
+        // `InitConf` until data comes back, so a silent responder overlaps them
+        // with the next rekey as a matter of course.
+        match &self.peers[index].handshake {
+            Handshake::Responding(resp) if resp.state.sender_index() == receiver => {}
+            _ => return,
+        }
         let handshake = core::mem::replace(&mut self.peers[index].handshake, Handshake::Idle);
         let Handshake::Responding(resp) = handshake else {
-            // A duplicate: the initiator retransmitted an `InitConf` we already
-            // processed. Nothing to do, and nothing to complain about.
             return;
         };
 
