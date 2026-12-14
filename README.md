@@ -54,6 +54,7 @@ See the runnable examples for complete flows:
 ```bash
 cargo run --example handshake_channel -p vallum-protocol
 cargo run --example in_memory_tunnel -p vallum-protocol
+cargo run --example reach_pairing -p vallum-protocol --features reach
 ```
 
 ---
@@ -71,7 +72,9 @@ Consumers use the top-level **`vallum-protocol`** crate (facade) or drop down to
 | [`vallum-core`](crates/vallum-core) | Seeded-deterministic TLV wire parser, 3-message hybrid AKE, key schedule, shaping machines, replay guard | `vallum-crypto` |
 | [`vallum-tunnel`](crates/vallum-tunnel) | Multi-peer sans-IO `Device`, `Prefix` / `AllowedIps` cryptokey routing, cookie admission | `vallum-core`, `vallum-crypto`, `ipnet` |
 | [`vallum-carrier`](crates/vallum-carrier) | Pure buffer codecs for UDP `segment`ation, TCP `stream` framing, `lwo` v2 masking, and `ss` AEAD framing | `vallum-core`, `vallum-crypto` |
-| [`vallum-tokio`](crates/vallum-tokio) | Optional async Tokio stream adapter (`VallumStream`, `PendingAccept`, `StreamError`) over `Channel` + `carrier::stream` | `vallum-protocol`, `tokio` |
+| [`vallum-reach`](crates/vallum-reach) | Sans-IO zero-trust 3-word CPace pairing (`VRC3`), blind rendezvous mailbox (`VRM1`), P2P overlay allocation, ICE-lite `VRP2` direct-path validation, consent freshness, and migration validation | `vallum-crypto` |
+| [`vallum-tokio`](crates/vallum-tokio) | Optional async Tokio stream adapter (`VallumStream`, `PendingAccept`, `PinVerifier`, `ReachOutcome` pinning) over `Channel` + `carrier::stream` | `vallum-protocol`, `tokio` |
+| [`vallum-demo`](crates/vallum-demo) | Runnable P2P reference host (`offer`/`join`/`serve`/`loopback`, including `--lan` zero-server pairing and validated roaming) | `vallum-protocol` |
 | [`vallum-protocol-tests`](crates/vallum-protocol-tests) | In-memory two-host interop, JSON KAT vectors, ratchet, PSK, carrier, routing, and DoS tests + Criterion benches | Dev/test verification |
 
 ---

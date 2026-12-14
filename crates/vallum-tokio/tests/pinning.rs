@@ -193,4 +193,112 @@ mod with_crypto {
             Some(PinFileError::ExtraFields(1))
         );
     }
+
+    #[cfg(feature = "reach")]
+    #[tokio::test]
+    async fn reach_paired_peers_connect_over_vallum_stream() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use vallum_protocol::reach::{
+            allocate_p2p_overlay, derive_phrase_slot, epoch_window, generate_phrase, JoinerPayload,
+            OffererPayload, ReachCandidate, ReachCapability, ReachJoiner, ReachOfferer,
+            DEFAULT_P2P_SUBNET,
+        };
+        use vallum_protocol::OsRng;
+        use vallum_tokio::PinParseError;
+
+        let suite = Suite::preferred();
+        let desktop = identity(suite, 0xD1);
+        let laptop = identity(suite, 0x1A);
+        let mut rng = OsRng::new();
+
+        let phrase = generate_phrase(&mut rng);
+        let slot = derive_phrase_slot(&suite, &phrase, epoch_window(1_733_600_000)).expect("slot");
+        let overlay = allocate_p2p_overlay(DEFAULT_P2P_SUBNET).expect("overlay");
+
+        let (offerer, m1) = ReachOfferer::start(&suite, &mut rng, &slot).expect("start");
+        let join_payload = JoinerPayload {
+            public_line: laptop.to_public_line(suite.suite_id()),
+            candidates: vec![ReachCandidate::host(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
+                41000,
+            ))],
+            requested_capability: ReachCapability::ServicePort {
+                subnet: overlay.subnet.clone(),
+                ports: vec![8000],
+            },
+            device_name: "laptop".to_owned(),
+        };
+        let (joiner, m2) = ReachJoiner::accept_offer(&suite, &mut rng, &slot, &m1, &join_payload)
+            .expect("accept_offer");
+        let (unconfirmed_desktop, m3) = offerer
+            .accept_join(&suite, &mut rng, &m2, |_| {
+                Ok(OffererPayload {
+                    public_line: desktop.to_public_line(suite.suite_id()),
+                    candidates: vec![ReachCandidate::host(SocketAddr::new(
+                        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+                        51820,
+                    ))],
+                    accepted_capability: ReachCapability::ServicePort {
+                        subnet: overlay.subnet.clone(),
+                        ports: vec![8000],
+                    },
+                    tunnel_cidr: overlay.offerer_cidr.clone(),
+                    peer_ip: overlay.joiner_ip.clone(),
+                    suite_id: suite.suite_id(),
+                })
+            })
+            .expect("accept_join");
+        let unconfirmed_laptop = joiner.finish(&suite, &m3).expect("finish");
+        assert_eq!(
+            unconfirmed_desktop.confirmation(),
+            unconfirmed_laptop.confirmation()
+        );
+        let desktop_outcome = unconfirmed_desktop.confirm_match();
+        let mut laptop_outcome = unconfirmed_laptop.confirm_match();
+
+        // Suite mismatch must fail closed before pinning.
+        let original_suite = laptop_outcome.suite_id;
+        laptop_outcome.suite_id = 0x0001;
+        assert_eq!(
+            PeerPin::from_reach_outcome(&laptop_outcome).err(),
+            Some(PinParseError::SuiteMismatch {
+                expected: 0x0001,
+                actual: original_suite,
+            })
+        );
+        laptop_outcome.suite_id = original_suite;
+
+        // Pin both sides straight from the Reach outcomes and carry stream traffic.
+        let mut desktop_ver = PinVerifier::new();
+        desktop_ver
+            .pin_reach_outcome("laptop", &desktop_outcome)
+            .expect("pin laptop");
+        let mut laptop_ver = PinVerifier::new();
+        laptop_ver
+            .pin_reach_outcome("desktop", &laptop_outcome)
+            .expect("pin desktop");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept tcp");
+            let mut stream = accept(tcp, &suite, &desktop, &desktop_ver)
+                .await
+                .expect("accept vallum");
+            let mut req = [0u8; 6];
+            stream.read_exact(&mut req).await.expect("read");
+            assert_eq!(&req, b"prompt");
+            stream.write_all(b"tokens").await.expect("write");
+        });
+
+        let mut client = dial(addr, "desktop", &laptop, &laptop_ver)
+            .await
+            .expect("dial");
+        client.write_all(b"prompt").await.expect("write");
+        let mut resp = [0u8; 6];
+        client.read_exact(&mut resp).await.expect("read");
+        assert_eq!(&resp, b"tokens");
+        server.await.expect("join");
+    }
 }

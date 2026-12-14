@@ -41,6 +41,7 @@ cargo test -p vallum-tokio --no-default-features
 echo "==> runnable examples"
 cargo run --example handshake_channel -p vallum-protocol
 cargo run --example in_memory_tunnel -p vallum-protocol
+cargo run --example reach_pairing -p vallum-protocol --features reach
 
 echo "==> vallum-demo loopback end-to-end smoke test"
 # Real UDP sockets on the host's primary interface: pairing through a real

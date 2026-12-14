@@ -21,17 +21,23 @@ use crate::DemoError;
 
 /// Run the single-process showcase.
 pub fn run(args: &Args) -> Result<(), DemoError> {
-    // Rendezvous on an ephemeral loopback port.
-    let socket = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .map_err(|err| DemoError::new(format!("cannot bind loopback rendezvous: {err}")))?;
-    let rendezvous = socket
-        .local_addr()
-        .map_err(|err| DemoError::new(format!("cannot read rendezvous address: {err}")))?;
-    thread::spawn(move || {
-        let _ = server::serve_socket(socket);
-    });
-    thread::sleep(Duration::from_millis(100));
-    println!("loopback rendezvous on {rendezvous}");
+    let rendezvous = if args.lan {
+        println!("loopback: zero-server direct LAN pairing mode (no rendezvous server)");
+        None
+    } else {
+        // Rendezvous on an ephemeral loopback port.
+        let socket = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .map_err(|err| DemoError::new(format!("cannot bind loopback rendezvous: {err}")))?;
+        let addr = socket
+            .local_addr()
+            .map_err(|err| DemoError::new(format!("cannot read rendezvous address: {err}")))?;
+        thread::spawn(move || {
+            let _ = server::serve_socket(socket);
+        });
+        thread::sleep(Duration::from_millis(100));
+        println!("loopback rendezvous on {addr}");
+        Some(addr)
+    };
 
     // One pre-shared phrase for both sides: loopback is the automated mode,
     // so the out-of-band step is satisfied by construction.
@@ -43,7 +49,7 @@ pub fn run(args: &Args) -> Result<(), DemoError> {
     let bench_ms = args.bench_ms;
 
     let mut offer_opts = peer::PeerOptions::from_args(args);
-    offer_opts.rendezvous = Some(rendezvous);
+    offer_opts.rendezvous = rendezvous;
     offer_opts.phrase = Some(phrase.clone());
     offer_opts.label = "offer".to_string();
     offer_opts.auto_confirm = true;
@@ -53,7 +59,7 @@ pub fn run(args: &Args) -> Result<(), DemoError> {
     offer_opts.bench_ms = bench_ms;
 
     let mut join_opts = peer::PeerOptions::from_args(args);
-    join_opts.rendezvous = Some(rendezvous);
+    join_opts.rendezvous = rendezvous;
     join_opts.phrase = Some(phrase);
     join_opts.label = "join".to_string();
     join_opts.auto_confirm = true;

@@ -12,7 +12,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["origin-crypto", "hqc", "ml-kem", "os-rng"]
+default = ["origin-crypto", "hqc", "ml-kem", "os-rng", "reach"]
 # Enables the built-in `origin-crypto-sdk` adapter (`Suite`).
 origin-crypto = ["vallum-protocol/origin-crypto"]
 # Enables HQC-128 post-lattice hybrid suites (0x0004, 0x0006, 0x0007).
@@ -21,6 +21,8 @@ hqc = ["origin-crypto", "vallum-protocol/hqc"]
 ml-kem = ["origin-crypto", "vallum-protocol/ml-kem"]
 # Enables OS-randomness handshake constructors (`connect`, `accept`, `PendingAccept::accept`).
 os-rng = ["vallum-protocol/os-rng"]
+# Enables `ReachOutcome` -> `PeerPin` / `PinVerifier` helpers over `vallum-reach`.
+reach = ["vallum-protocol/reach"]
 
 [dependencies]
 tokio = { version = "1", features = ["io-util", "net", "sync", "time"] }

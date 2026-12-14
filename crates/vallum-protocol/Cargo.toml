@@ -28,7 +28,7 @@ os-rng = ["dep:getrandom"]
 tunnel = ["dep:vallum-tunnel"]
 # Enables carrier framing and obfuscation codecs (`segment`, `stream`, `lwo`, `ss`).
 carrier = ["dep:vallum-carrier"]
-# Enables sans-IO Vallum Reach discovery, pairing, capability, and relay codecs.
+# Enables sans-IO Vallum Reach discovery, 3-word pairing, capability, mailbox, and direct-path codecs.
 reach = ["dep:vallum-reach"]
 
 [dependencies]
@@ -47,3 +47,7 @@ required-features = ["origin-crypto", "os-rng"]
 [[example]]
 name = "in_memory_tunnel"
 required-features = ["origin-crypto", "os-rng", "tunnel"]
+
+[[example]]
+name = "reach_pairing"
+required-features = ["origin-crypto", "os-rng", "reach"]

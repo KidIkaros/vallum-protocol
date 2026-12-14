@@ -33,6 +33,10 @@
 //!   `Device`, `PeerConfig`, `AllowedIps`, and `Prefix`.
 //! - `carrier` (`carrier` feature) — re-exports `vallum-carrier`'s pure buffer
 //!   codecs (`segment`, `stream`, `lwo`, `ss`).
+//! - `reach` (`reach` feature) — re-exports `vallum-reach`'s sans-IO 3-word
+//!   CPace pairing (`VRC3`), blind rendezvous mailbox (`VRM1`), P2P overlay
+//!   allocation, ICE-lite `VRP2` direct-path validation, consent freshness, and
+//!   validated endpoint migration.
 //! - [`sans_io`] — direct access to the underlying sans-IO and trait-boundary crates.
 //!
 //! ## Quick start: 1-to-1 channel

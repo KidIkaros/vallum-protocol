@@ -50,6 +50,8 @@ pub struct PeerOptions {
     pub rendezvous: Option<SocketAddr>,
     /// Joiner-supplied phrase; the offerer may also pin one.
     pub phrase: Option<String>,
+    /// Zero-server direct same-LAN pairing instead of rendezvous.
+    pub lan: bool,
     /// Copy-paste transport instead of rendezvous.
     pub copy_paste: bool,
     /// Probe only plausibly global peer candidates (ADR-0070 strict posture).
@@ -77,6 +79,7 @@ impl PeerOptions {
             advertise: args.advertise,
             rendezvous: args.rendezvous,
             phrase: args.phrase.clone(),
+            lan: args.lan,
             copy_paste: args.copy_paste,
             strict_egress: args.strict_egress,
             rebind_ms: args.rebind_ms,
@@ -130,10 +133,12 @@ pub fn run(role: PeerRole, options: PeerOptions) -> Result<(), DemoError> {
     // ── pairing ─────────────────────────────────────────────────
     let transport = if options.copy_paste {
         Transport::CopyPaste
+    } else if options.lan {
+        Transport::Lan
     } else {
-        let server = options
-            .rendezvous
-            .ok_or_else(|| DemoError::new("pairing needs --rendezvous <addr> or --copy-paste"))?;
+        let server = options.rendezvous.ok_or_else(|| {
+            DemoError::new("pairing needs --rendezvous <addr>, --lan, or --copy-paste")
+        })?;
         Transport::Mailbox { server }
     };
 

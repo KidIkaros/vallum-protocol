@@ -50,14 +50,16 @@ USAGE:
   vallum-demo serve [--bind <addr>]
   vallum-demo offer --rendezvous <addr> [options]
   vallum-demo join  --rendezvous <addr> --phrase <num>-<word>-<word> [options]
+  vallum-demo offer|join --lan [options]
   vallum-demo offer|join --copy-paste [options]
-  vallum-demo loopback [options]
+  vallum-demo loopback [--lan] [options]
 
 OPTIONS:
   --bind <addr>        local UDP socket to bind (default: the host's primary
                        interface address, ephemeral port)
   --advertise <addr>   candidate address advertised to the peer
                        (default: the bind address)
+  --lan                zero-server direct same-LAN pairing (multicast M1, direct M2/M3)
   --copy-paste         carry pairing messages manually instead of rendezvous
   --strict-egress      probe only plausibly global peer candidates, dropping
                        RFC1918/CGNAT/ULA scopes (internet-facing posture, ADR-0070)
@@ -69,6 +71,8 @@ EXAMPLES:
   vallum-demo serve --bind 0.0.0.0:39199
   vallum-demo offer --rendezvous 203.0.113.10:39199 --advertise 198.51.100.7:51820
   vallum-demo join --rendezvous 203.0.113.10:39199 --phrase 71-globe-atlas
+  vallum-demo offer --lan
+  vallum-demo join --lan --phrase 71-globe-atlas
   vallum-demo loopback --rebind-ms 4000
 ";
 
@@ -78,6 +82,7 @@ struct Args {
     advertise: Option<SocketAddr>,
     rendezvous: Option<SocketAddr>,
     phrase: Option<String>,
+    lan: bool,
     copy_paste: bool,
     strict_egress: bool,
     rebind_ms: Option<u64>,
@@ -99,12 +104,17 @@ fn parse_args() -> Result<Args, DemoError> {
         advertise: None,
         rendezvous: None,
         phrase: None,
+        lan: false,
         copy_paste: false,
         strict_egress: false,
         rebind_ms: None,
         bench_ms: 60_000,
     };
     let mut rest: Vec<String> = argv.collect();
+    if rest.iter().any(|a| a == "--lan") {
+        args.lan = true;
+        rest.retain(|a| a != "--lan");
+    }
     if rest.iter().any(|a| a == "--copy-paste") {
         args.copy_paste = true;
         rest.retain(|a| a != "--copy-paste");

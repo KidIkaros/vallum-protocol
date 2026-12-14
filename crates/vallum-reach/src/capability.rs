@@ -2,9 +2,83 @@
 
 //! Least-privilege ZTNA capability offers and `allowed_ips` compilation.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::ReachError;
+
+/// Default peer-to-peer overlay subnet when neither side specifies one.
+pub const DEFAULT_P2P_SUBNET: &str = "10.77.0.0/24";
+
+/// Deterministic two-peer overlay address assignment carved from a single CIDR.
+///
+/// The offerer takes the first host address (`.1` / `::1`) and the joiner
+/// takes the second (`.2` / `::2`). Using this helper avoids assigning the
+/// subnet's network address (`.0`) to the offering workstation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P2pOverlay {
+    /// Canonical truncated subnet CIDR (e.g. `"10.77.0.0/24"`).
+    pub subnet: String,
+    /// Offerer's interface CIDR (e.g. `"10.77.0.1/24"`).
+    pub offerer_cidr: String,
+    /// Joiner's bare overlay IP (e.g. `"10.77.0.2"`), matching [`crate::OffererPayload::peer_ip`].
+    pub joiner_ip: String,
+    /// Joiner's interface CIDR (e.g. `"10.77.0.2/24"`).
+    pub joiner_cidr: String,
+}
+
+/// Carve a two-peer overlay assignment from `subnet_cidr`.
+///
+/// Any host bits in `subnet_cidr` are masked off to derive the canonical
+/// subnet; the offerer receives `+1` and the joiner receives `+2`. Requires
+/// at least two usable host addresses (`/1`..=`/30` for IPv4, `/1`..=`/126`
+/// for IPv6) on a routable unicast prefix.
+pub fn allocate_p2p_overlay(subnet_cidr: &str) -> Result<P2pOverlay, ReachError> {
+    let (ip, prefix) = parse_cidr_parts(subnet_cidr)?;
+    match ip {
+        IpAddr::V4(v4) => {
+            if !(1..=30).contains(&prefix) {
+                return Err(ReachError::WireFormat(
+                    "P2P IPv4 subnet prefix must be between /1 and /30",
+                ));
+            }
+            let mask = u32::MAX << (32 - prefix);
+            let net = u32::from(v4) & mask;
+            let net_ip = Ipv4Addr::from(net);
+            let offerer_ip = Ipv4Addr::from(net.wrapping_add(1));
+            let joiner_ip = Ipv4Addr::from(net.wrapping_add(2));
+            validate_overlay_ip(IpAddr::V4(net_ip))?;
+            validate_overlay_ip(IpAddr::V4(offerer_ip))?;
+            validate_overlay_ip(IpAddr::V4(joiner_ip))?;
+            Ok(P2pOverlay {
+                subnet: format!("{net_ip}/{prefix}"),
+                offerer_cidr: format!("{offerer_ip}/{prefix}"),
+                joiner_ip: joiner_ip.to_string(),
+                joiner_cidr: format!("{joiner_ip}/{prefix}"),
+            })
+        }
+        IpAddr::V6(v6) => {
+            if !(1..=126).contains(&prefix) {
+                return Err(ReachError::WireFormat(
+                    "P2P IPv6 subnet prefix must be between /1 and /126",
+                ));
+            }
+            let mask = u128::MAX << (128 - prefix);
+            let net = u128::from(v6) & mask;
+            let net_ip = Ipv6Addr::from(net);
+            let offerer_ip = Ipv6Addr::from(net.wrapping_add(1));
+            let joiner_ip = Ipv6Addr::from(net.wrapping_add(2));
+            validate_overlay_ip(IpAddr::V6(net_ip))?;
+            validate_overlay_ip(IpAddr::V6(offerer_ip))?;
+            validate_overlay_ip(IpAddr::V6(joiner_ip))?;
+            Ok(P2pOverlay {
+                subnet: format!("{net_ip}/{prefix}"),
+                offerer_cidr: format!("{offerer_ip}/{prefix}"),
+                joiner_ip: joiner_ip.to_string(),
+                joiner_cidr: format!("{joiner_ip}/{prefix}"),
+            })
+        }
+    }
+}
 
 /// Maximum number of TCP/UDP ports declared in a `ServicePort` capability.
 pub const MAX_SERVICE_PORTS: usize = 32;
@@ -149,6 +223,11 @@ fn validate_ports(ports: &[u16]) -> Result<(), ReachError> {
 }
 
 pub(crate) fn validate_cidr_text(text: &str) -> Result<(), ReachError> {
+    let _ = parse_cidr_parts(text)?;
+    Ok(())
+}
+
+fn parse_cidr_parts(text: &str) -> Result<(IpAddr, u8), ReachError> {
     if text.len() > 64 {
         return Err(ReachError::WireFormat("CIDR text too long"));
     }
@@ -172,7 +251,7 @@ pub(crate) fn validate_cidr_text(text: &str) -> Result<(), ReachError> {
     if prefix > max {
         return Err(ReachError::WireFormat("CIDR prefix too long"));
     }
-    Ok(())
+    Ok((ip, prefix))
 }
 
 pub(crate) fn validate_ip_text(text: &str) -> Result<IpAddr, ReachError> {

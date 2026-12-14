@@ -71,7 +71,83 @@ impl PeerPin {
     pub fn hint(&self) -> [u8; PEER_HINT_SIZE] {
         peer_hint(self.suite.as_ref(), self.peer.kem())
     }
+
+    /// Parses a `vallum1:` public line into a [`PeerPin`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PinParseError::BadPublicLine`] if `public_line` is malformed,
+    /// or [`PinParseError::UnknownSuite`] if this build does not support the
+    /// suite encoded in the line.
+    #[cfg(feature = "origin-crypto")]
+    pub fn from_public_line(public_line: &str) -> Result<Self, PinParseError> {
+        use vallum_protocol::Suite;
+
+        let (suite_id, peer) = PeerIdentity::from_public_line(public_line)
+            .map_err(|_| PinParseError::BadPublicLine)?;
+        let suite = Suite::from_id(suite_id).map_err(|_| PinParseError::UnknownSuite)?;
+        Ok(Self::new(suite, peer))
+    }
+
+    /// Builds a [`PeerPin`] directly from a confirmed [`vallum_protocol::reach::ReachOutcome`].
+    ///
+    /// Enforces that the suite encoded in `outcome.peer_public_line` matches
+    /// `outcome.suite_id` so a mis-matched pairing payload cannot silently pin
+    /// under a different suite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PinParseError`] if the peer public line is malformed, names an
+    /// unsupported suite, or disagrees with `outcome.suite_id`.
+    #[cfg(all(feature = "origin-crypto", feature = "reach"))]
+    pub fn from_reach_outcome(
+        outcome: &vallum_protocol::reach::ReachOutcome,
+    ) -> Result<Self, PinParseError> {
+        let pin = Self::from_public_line(&outcome.peer_public_line)?;
+        let actual = pin.suite.suite_id();
+        if actual != outcome.suite_id {
+            return Err(PinParseError::SuiteMismatch {
+                expected: outcome.suite_id,
+                actual,
+            });
+        }
+        Ok(pin)
+    }
 }
+
+/// Errors converting a single `vallum1:` public line or Reach outcome into a [`PeerPin`].
+#[cfg(feature = "origin-crypto")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinParseError {
+    /// The public line did not parse.
+    BadPublicLine,
+    /// The public line named a suite this build does not support.
+    UnknownSuite,
+    /// The suite encoded in the public line disagreed with the Reach outcome's negotiated suite.
+    SuiteMismatch {
+        /// Negotiated suite identifier carried on the Reach outcome.
+        expected: u16,
+        /// Suite identifier decoded from the peer's `vallum1:` public line.
+        actual: u16,
+    },
+}
+
+#[cfg(feature = "origin-crypto")]
+impl fmt::Display for PinParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadPublicLine => f.write_str("invalid vallum1 public line"),
+            Self::UnknownSuite => f.write_str("unknown or unsupported suite"),
+            Self::SuiteMismatch { expected, actual } => write!(
+                f,
+                "public line suite 0x{actual:04x} disagrees with reach outcome suite 0x{expected:04x}"
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "origin-crypto")]
+impl std::error::Error for PinParseError {}
 
 impl fmt::Debug for PeerPin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -143,6 +219,26 @@ impl PinVerifier {
         self.pin_target(target, pin.clone());
         self.admit_peer(pin);
     }
+
+    /// Pins a peer bidirectionally straight from a confirmed Reach pairing outcome.
+    ///
+    /// This bridges zero-trust 3-word Reach pairing into [`dial`] and [`accept`]
+    /// without manual key files or out-of-band copying.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PinParseError`] if `outcome.peer_public_line` is invalid,
+    /// unsupported, or disagrees with `outcome.suite_id`.
+    #[cfg(all(feature = "origin-crypto", feature = "reach"))]
+    pub fn pin_reach_outcome(
+        &mut self,
+        target: impl Into<String>,
+        outcome: &vallum_protocol::reach::ReachOutcome,
+    ) -> Result<(), PinParseError> {
+        let pin = PeerPin::from_reach_outcome(outcome)?;
+        self.pin_both(target, pin);
+        Ok(())
+    }
 }
 
 impl PeerVerifier for PinVerifier {
@@ -163,8 +259,6 @@ impl PeerVerifier for PinVerifier {
 /// a flat file, because flat files are what config management already ships.
 #[cfg(feature = "origin-crypto")]
 pub fn parse_pin_file(content: &str) -> Result<PinVerifier, PinFileError> {
-    use vallum_protocol::Suite;
-
     let mut verifier = PinVerifier::new();
     for (index, raw) in content.lines().enumerate() {
         let line = raw.trim();
@@ -177,10 +271,12 @@ pub fn parse_pin_file(content: &str) -> Result<PinVerifier, PinFileError> {
         if parts.next().is_some() {
             return Err(PinFileError::ExtraFields(index + 1));
         }
-        let (suite_id, peer) = PeerIdentity::from_public_line(public_line)
-            .map_err(|_| PinFileError::BadPublicLine(index + 1))?;
-        let suite = Suite::from_id(suite_id).map_err(|_| PinFileError::UnknownSuite(index + 1))?;
-        let pin = PeerPin::new(suite, peer);
+        let pin = PeerPin::from_public_line(public_line).map_err(|err| match err {
+            PinParseError::BadPublicLine | PinParseError::SuiteMismatch { .. } => {
+                PinFileError::BadPublicLine(index + 1)
+            }
+            PinParseError::UnknownSuite => PinFileError::UnknownSuite(index + 1),
+        })?;
         if name == "-" {
             verifier.admit_peer(pin);
         } else {

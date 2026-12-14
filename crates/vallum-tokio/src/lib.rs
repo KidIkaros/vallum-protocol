@@ -28,7 +28,7 @@ use vallum_protocol::{
 pub mod verify;
 
 #[cfg(feature = "origin-crypto")]
-pub use verify::{parse_pin_file, PinFileError};
+pub use verify::{parse_pin_file, PinFileError, PinParseError};
 pub use verify::{AcceptGate, AcceptPermit, PeerPin, PeerVerifier, PinVerifier};
 
 /// Maximum plaintext bytes sealed into a single encrypted frame by [`AsyncWrite`].

@@ -33,7 +33,10 @@ pub mod phrase;
 pub mod probe;
 pub mod selected;
 
-pub use capability::{compile_allowed_ips, ReachCapability, MAX_SERVICE_PORTS};
+pub use capability::{
+    allocate_p2p_overlay, compile_allowed_ips, P2pOverlay, ReachCapability, DEFAULT_P2P_SUBNET,
+    MAX_SERVICE_PORTS,
+};
 pub use checklist::{
     ChecklistConfig, PairState, PathAction, PathChecklist, PathChecklistStatus, PathPoll,
 };
@@ -926,5 +929,51 @@ mod tests {
         assert_eq!(out_a.session_key, out_b.session_key);
         assert_eq!(out_a.peer_public_line, joiner_line);
         assert_eq!(out_b.peer_public_line, offerer_line);
+    }
+
+    #[test]
+    fn allocate_p2p_overlay_carves_distinct_host_addresses_v4_and_v6() {
+        let v4 = allocate_p2p_overlay(DEFAULT_P2P_SUBNET).expect("default v4");
+        assert_eq!(v4.subnet, "10.77.0.0/24");
+        assert_eq!(v4.offerer_cidr, "10.77.0.1/24");
+        assert_eq!(v4.joiner_ip, "10.77.0.2");
+        assert_eq!(v4.joiner_cidr, "10.77.0.2/24");
+
+        // Host bits in the input CIDR are normalized to the network base.
+        let normalized = allocate_p2p_overlay("10.77.0.99/24").expect("normalized v4");
+        assert_eq!(normalized, v4);
+
+        // /30 is the smallest IPv4 subnet with two usable hosts (.1 and .2).
+        let tight_v4 = allocate_p2p_overlay("10.77.0.4/30").expect("/30 v4");
+        assert_eq!(tight_v4.subnet, "10.77.0.4/30");
+        assert_eq!(tight_v4.offerer_cidr, "10.77.0.5/30");
+        assert_eq!(tight_v4.joiner_ip, "10.77.0.6");
+        assert_eq!(tight_v4.joiner_cidr, "10.77.0.6/30");
+
+        let v6 = allocate_p2p_overlay("fd00:77::9/64").expect("v6");
+        assert_eq!(v6.subnet, "fd00:77::/64");
+        assert_eq!(v6.offerer_cidr, "fd00:77::1/64");
+        assert_eq!(v6.joiner_ip, "fd00:77::2");
+        assert_eq!(v6.joiner_cidr, "fd00:77::2/64");
+    }
+
+    #[test]
+    fn allocate_p2p_overlay_rejects_unusable_or_narrow_subnets() {
+        for bad in [
+            "10.77.0.0/31",
+            "10.77.0.1/32",
+            "10.77.0.0/0",
+            "127.0.0.0/24",
+            "224.0.0.0/24",
+            "fd00:77::/127",
+            "fd00:77::1/128",
+            "fd00:77::/0",
+            "not-a-cidr",
+        ] {
+            assert!(
+                allocate_p2p_overlay(bad).is_err(),
+                "expected `{bad}` to be rejected"
+            );
+        }
     }
 }
