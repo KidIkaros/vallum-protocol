@@ -62,16 +62,53 @@ impl AllowedIps {
 
     /// Whether any prefix here overlaps any prefix in `other`.
     ///
-    /// Overlap is a **configuration error**, not a tie to be broken: two peers
-    /// claiming the same address is either a mistake or an attempt to shadow one
-    /// peer with another, and resolving it by configuration order would make
-    /// routing depend on file order. [`crate::Device::new`] refuses it.
+    /// This is raw intersection detection — a query, not a verdict. Whether
+    /// an overlap is a configuration error depends on its shape, which is
+    /// what [`AllowedIps::conflicts`] decides.
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> Option<Prefix> {
         for left in &self.nets {
             for right in &other.nets {
                 if let Some(net) = left.overlaps(right) {
                     return Some(net);
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether any prefix here *conflicts* with any prefix in `other` —
+    /// the overlap shape that is a configuration error (ADR-0074).
+    ///
+    /// CIDR blocks are aligned binary intervals: two of them are either
+    /// disjoint, identical, or one strictly inside the other. Partial
+    /// crossings cannot exist. That collapses the overlap question to a
+    /// single distinction:
+    ///
+    /// - **Same length** — the blocks are identical, and two peers claiming
+    ///   the identical block is either a mistake or an attempt to shadow
+    ///   one peer with another. A tie longest-prefix match cannot break.
+    ///   Refused, as it always has been.
+    /// - **Different lengths** — strict containment, which longest-prefix
+    ///   match resolves deterministically: the narrower claim wins, exactly
+    ///   as a host route beats the subnet containing it. Permitted since
+    ///   ADR-0074, because the mesh's whole mechanism is a `/32` host claim
+    ///   inside the full-tunnel peer's `/0` — and because *shadowing by
+    ///   containment is not a routing question*. The routing layer cannot
+    ///   tell a legitimate exception route from a malicious one; it can only
+    ///   guarantee the resolution is deterministic. Who may write entries
+    ///   at all is the control plane's question, and that is where the
+    ///   shadowing defence now lives.
+    ///
+    /// The inbound direction is unaffected: a source is accepted when it
+    /// falls inside the receiving peer's own prefixes, and containment does
+    /// not change what any single peer accepts.
+    #[must_use]
+    pub fn conflicts(&self, other: &Self) -> Option<Prefix> {
+        for left in &self.nets {
+            for right in &other.nets {
+                if left.overlaps(right).is_some() && left.prefix_len() == right.prefix_len() {
+                    return Some(*left);
                 }
             }
         }

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
+### Changed — strict-containment overlaps permitted in cryptokey routing (ADR-0074)
+
+- **`vallum-tunnel` overlap validation now distinguishes containment from identity.** CIDR blocks are aligned binary intervals — disjoint, identical, or one strictly inside the other — so the only true overlap conflict is the *equal-length* pair: two peers claiming the identical block, a tie longest-prefix match cannot break. That shape is still refused exactly as before. Strict containment (different lengths, one inside the other) is now permitted in `Device::new`, `set_allowed_ips`, and `add_allowed_ips`, because `Device::route` has always been longest-prefix match and resolves containment deterministically: the `/32` wins its host, the covering prefix keeps everything else. The new predicate is `AllowedIps::conflicts`; `AllowedIps::overlaps` remains as raw intersection detection. Motivating mechanism: the reference product's enrolled-peer mesh, whose entire routing model is a client-overlay `/32` exception inside the full-tunnel peer's `/0` — inexpressible under the old invariant. Inbound source validation is unchanged; the wire format is untouched; mixed-version peers interoperate. The honest cost, documented in the ADR: shadowing-by-containment is now expressible at the routing layer, and the defence against it is the control plane's — who may write peer entries — where it belongs.
+
+
 ## [0.6.0] - 2026-12-14
 
 ### Added — direct P2P pairing polish: overlay allocation, Tokio pinning bridge, zero-server LAN pairing

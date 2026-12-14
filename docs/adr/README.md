@@ -27,3 +27,4 @@ These ADRs govern the **Vallum Protocol** crates and wire contracts preserved wh
 | [ADR-0071](0071-falcon-fndsa-migration-and-post-v5-hqc-tracking.md) | Falcon FN-DSA migration and post-v5 HQC tracking (origin-crypto-sdk v0.19.0) |
 | [ADR-0072](0072-reach-enrolment-oracle.md) | Reach as a protocol-agnostic enrolment oracle — design constraint adopted, implementation deferred |
 | [ADR-0073](0073-deliberate-rebind-reestablishment.md) | Deliberate-rebind re-establishment — host-reported socket swaps drive handshake re-evidence |
+| [ADR-0074](0074-strict-containment-overlaps-permitted.md) | Strict-containment overlaps permitted in cryptokey routing — the mesh exception-route mechanism |

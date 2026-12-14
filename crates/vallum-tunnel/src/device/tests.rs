@@ -280,3 +280,148 @@ fn a_spoofed_source_flood_cannot_amplify_beyond_the_device_wide_reinit_gate() {
         "the device-wide gate must grant one offer per interval, whatever the source count"
     );
 }
+
+/// ADR-0074: strict containment across peers is permitted — the mesh's
+/// whole mechanism. A `/32` host claim inside the full-tunnel peer's `/0`
+/// is not a tie, because longest-prefix match resolves it deterministically.
+#[test]
+fn strict_containment_across_peers_is_permitted() {
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
+    let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
+    let server = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("the server");
+    let laptop = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("the laptop");
+
+    let device = Device::new(
+        Arc::clone(&suite),
+        me,
+        vec![
+            PeerConfig::new("server", server.to_peer())
+                .with_allowed_ips(["0.0.0.0/0".parse::<Prefix>().unwrap()]),
+            PeerConfig::new("mesh/laptop", laptop.to_peer())
+                .with_allowed_ips(["10.7.0.4/32".parse::<Prefix>().unwrap()]),
+        ],
+        &mut ZeroRng,
+        0,
+    );
+    assert!(
+        device.is_ok(),
+        "a /32 inside the tunnel peer's /0 is the mesh shape, not a conflict: {:?}",
+        device.err()
+    );
+}
+
+/// ADR-0074: identical claims are still refused — same length, same block,
+/// a tie longest-prefix match cannot break. This is the shadowing shape the
+/// overlap refusal has always existed against, and it does not move.
+#[test]
+fn identical_claims_across_peers_are_still_refused() {
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
+    let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
+    let first = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("first peer");
+    let second = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("second peer");
+
+    let mut device = Device::new(
+        Arc::clone(&suite),
+        me,
+        vec![PeerConfig::new("first", first.to_peer())
+            .with_allowed_ips(["10.7.0.4/32".parse::<Prefix>().unwrap()])],
+        &mut ZeroRng,
+        0,
+    )
+    .expect("device");
+    let refused = device.add_peer(
+        PeerConfig::new("second", second.to_peer())
+            .with_allowed_ips(["10.7.0.4/32".parse::<Prefix>().unwrap()]),
+    );
+    assert!(
+        matches!(refused, Err(ConfigError::OverlappingAllowedIps { .. })),
+        "an identical claim is still the shadowing shape: {refused:?}"
+    );
+}
+
+/// ADR-0074: routing under containment is deterministic — the narrower
+/// claim wins its address, the broader claim keeps everything else. This
+/// is longest-prefix match doing exactly what it has always done.
+#[test]
+fn containment_routes_narrow_for_the_host_and_broad_for_the_rest() {
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
+    let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
+    let server = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("the server");
+    let laptop = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("the laptop");
+
+    let device = Device::new(
+        Arc::clone(&suite),
+        me,
+        vec![
+            PeerConfig::new("server", server.to_peer())
+                .with_allowed_ips(["0.0.0.0/0".parse::<Prefix>().unwrap()]),
+            PeerConfig::new("mesh/laptop", laptop.to_peer())
+                .with_allowed_ips(["10.7.0.4/32".parse::<Prefix>().unwrap()]),
+        ],
+        &mut ZeroRng,
+        0,
+    )
+    .expect("device");
+
+    let host: std::net::IpAddr = "10.7.0.4".parse().unwrap();
+    let elsewhere: std::net::IpAddr = "8.8.8.8".parse().unwrap();
+    let narrow = device.route(&host).expect("the host routes");
+    let broad = device.route(&elsewhere).expect("the rest routes");
+    assert_ne!(
+        narrow, broad,
+        "host and default traffic resolve to different peers"
+    );
+    let narrow_name = device
+        .peer(super::PeerId::from_index(narrow))
+        .map(|c| c.name().to_owned());
+    assert_eq!(
+        narrow_name.as_deref(),
+        Some("mesh/laptop"),
+        "the /32 wins its host"
+    );
+}
+
+/// ADR-0074: the live-update paths follow the same rule — `add` and `set`
+/// permit containment and refuse identical claims, exactly as construction.
+#[test]
+fn live_updates_follow_the_containment_rule() {
+    let suite: Arc<dyn CryptoSuite> = Arc::new(vallum_crypto_sdk::Suite::TriHybrid);
+    let me = StaticIdentity::generate(&*suite, &[0x01; 32]).expect("our identity");
+    let server = StaticIdentity::generate(&*suite, &[0x02; 32]).expect("the server");
+    let laptop = StaticIdentity::generate(&*suite, &[0x03; 32]).expect("the laptop");
+
+    let mut device = Device::new(
+        Arc::clone(&suite),
+        me,
+        vec![
+            PeerConfig::new("server", server.to_peer())
+                .with_allowed_ips(["0.0.0.0/0".parse::<Prefix>().unwrap()]),
+            PeerConfig::new("mesh/laptop", laptop.to_peer()),
+        ],
+        &mut ZeroRng,
+        0,
+    )
+    .expect("device");
+    let laptop_id = device
+        .peers()
+        .find(|(_, c)| c.name() == "mesh/laptop")
+        .map(|(id, _)| id)
+        .expect("the laptop row");
+
+    // Containment through the live path: permitted.
+    device
+        .add_allowed_ips(laptop_id, vec!["10.7.0.4/32".parse::<Prefix>().unwrap()])
+        .expect("containment is permitted through add_allowed_ips");
+
+    // An identical claim through the live path: still refused.
+    let server_id = device
+        .peers()
+        .find(|(_, c)| c.name() == "server")
+        .map(|(id, _)| id)
+        .expect("the server row");
+    let refused = device.set_allowed_ips(server_id, vec!["10.7.0.4/32".parse::<Prefix>().unwrap()]);
+    assert!(
+        matches!(refused, Err(ConfigError::OverlappingAllowedIps { .. })),
+        "set_allowed_ips still refuses the identical claim: {refused:?}"
+    );
+}

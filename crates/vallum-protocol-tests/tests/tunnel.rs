@@ -2127,16 +2127,22 @@ fn a_full_queue_drops_rather_than_grows() {
 
 #[test]
 fn overlapping_allowed_ips_are_refused() {
+    // ADR-0074: the refused overlap is the identical claim. CIDR blocks are
+    // aligned binary intervals — they are disjoint, identical, or one
+    // strictly inside the other — so equal length means identical, and
+    // identical is the shadowing shape longest-prefix match cannot break.
+    // Strict containment (different lengths) is permitted: the narrower
+    // claim wins its addresses deterministically.
     let suite = suite();
     let a_identity = StaticIdentity::generate(&*suite, &A_SEED).expect("a key");
     let b_identity = StaticIdentity::generate(&*suite, &B_SEED).expect("a key");
     let c_identity = StaticIdentity::generate(&*suite, &[0xD4; 32]).expect("a key");
 
     let result = Device::new(
-        suite,
+        suite.clone(),
         a_identity,
         vec![
-            PeerConfig::new("b", b_identity.to_peer()).with_allowed_ips([net("10.0.0.0/24")]),
+            PeerConfig::new("b", b_identity.to_peer()).with_allowed_ips([net("10.0.0.128/25")]),
             PeerConfig::new("c", c_identity.to_peer()).with_allowed_ips([net("10.0.0.128/25")]),
         ],
         &mut TestRng(1),
@@ -2155,6 +2161,25 @@ fn overlapping_allowed_ips_are_refused() {
         }
         other => panic!("expected an overlap refusal, got {other:?}"),
     }
+
+    // The containment half of the amended rule: a /25 inside a /24 is no
+    // tie — longest-prefix match resolves it — so construction succeeds.
+    let a_identity = StaticIdentity::generate(&*suite, &A_SEED).expect("a key");
+    let permitted = Device::new(
+        suite.clone(),
+        a_identity,
+        vec![
+            PeerConfig::new("b", b_identity.to_peer()).with_allowed_ips([net("10.0.0.0/24")]),
+            PeerConfig::new("c", c_identity.to_peer()).with_allowed_ips([net("10.0.0.128/25")]),
+        ],
+        &mut TestRng(1),
+        0,
+    );
+    assert!(
+        permitted.is_ok(),
+        "strict containment is permitted since ADR-0074: {:?}",
+        permitted.err()
+    );
 }
 
 #[test]

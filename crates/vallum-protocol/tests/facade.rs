@@ -511,7 +511,27 @@ mod with_tunnel {
         assert_eq!(dup_err.code(), "config.duplicate_peer");
         assert!(dup_err.is_config_error());
 
+        // ADR-0074: the refused overlap is the identical claim — same
+        // length, same block, the shadowing shape. Strict containment
+        // (a /32 inside a covering /24) is permitted, because longest-prefix
+        // match resolves it deterministically; the cases below pin both
+        // halves of the amended rule.
         let overlap_err = runtime
+            .create_device(
+                suite,
+                identity::generate(&suite).expect("local overlap"),
+                vec![
+                    PeerConfig::new("a", peer_a.clone())
+                        .with_allowed_ips(["10.0.0.42/32".parse::<Prefix>().unwrap()]),
+                    PeerConfig::new("b", peer_b.clone())
+                        .with_allowed_ips(["10.0.0.42/32".parse::<Prefix>().unwrap()]),
+                ],
+            )
+            .expect_err("identical allowed_ips must fail");
+        assert_eq!(overlap_err.code(), "config.overlapping_allowed_ips");
+        assert!(overlap_err.is_config_error());
+
+        runtime
             .create_device(
                 suite,
                 local,
@@ -522,8 +542,6 @@ mod with_tunnel {
                         .with_allowed_ips(["10.0.0.42/32".parse::<Prefix>().unwrap()]),
                 ],
             )
-            .expect_err("overlapping allowed_ips must fail");
-        assert_eq!(overlap_err.code(), "config.overlapping_allowed_ips");
-        assert!(overlap_err.is_config_error());
+            .expect("strict containment is permitted since ADR-0074");
     }
 }

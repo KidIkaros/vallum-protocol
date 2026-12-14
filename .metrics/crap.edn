@@ -1,0 +1,3 @@
+{:entries [
+  {:name "alpha", :namespace "crate::a", :complexity 2, :coverage nil, :crap nil}
+]}

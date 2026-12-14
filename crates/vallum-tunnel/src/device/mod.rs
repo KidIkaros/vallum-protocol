@@ -556,7 +556,11 @@ impl Device {
                     duplicate: config.name().to_owned(),
                 });
             }
-            if let Some(network) = existing.config.allowed_ips().overlaps(config.allowed_ips()) {
+            if let Some(network) = existing
+                .config
+                .allowed_ips()
+                .conflicts(config.allowed_ips())
+            {
                 return Err(ConfigError::OverlappingAllowedIps {
                     first: existing.config.name().to_owned(),
                     second: config.name().to_owned(),
@@ -766,7 +770,7 @@ impl Device {
             if other_index == index || other.removed {
                 continue;
             }
-            if let Some(network) = other.config.allowed_ips().overlaps(&candidate) {
+            if let Some(network) = other.config.allowed_ips().conflicts(&candidate) {
                 return Err(ConfigError::OverlappingAllowedIps {
                     first: other.config.name().to_owned(),
                     second: peer.config.name().to_owned(),
@@ -799,7 +803,7 @@ impl Device {
             if other_index == index || other.removed {
                 continue;
             }
-            if let Some(network) = other.config.allowed_ips().overlaps(&candidate) {
+            if let Some(network) = other.config.allowed_ips().conflicts(&candidate) {
                 return Err(ConfigError::OverlappingAllowedIps {
                     first: other.config.name().to_owned(),
                     second: peer.config.name().to_owned(),
