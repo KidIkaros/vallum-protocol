@@ -6,12 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
+### Added — direct P2P pairing polish: overlay allocation, Tokio pinning bridge, zero-server LAN pairing
+
+- **`vallum-reach` `P2pOverlay` / `allocate_p2p_overlay` / `DEFAULT_P2P_SUBNET`**: peer-to-peer overlay addressing is now a deterministic library primitive instead of hand-rolled subnet math in every host. The allocator normalizes host bits, assigns the offerer the first host address (`.1` / `::1`) and the joiner the second (`.2` / `::2`), and exposes both CIDR-suffixed and bare forms — so neither side can ever be written the `.0` network address as its interface address again. IPv4 `/1..=/30` and IPv6 `/1..=/126` are accepted; loopback, multicast, non-routable, and too-narrow subnets are rejected at the boundary.
+- **`vallum-tokio` Reach → pinning bridge**: `PeerPin::from_public_line`, `PeerPin::from_reach_outcome`, and `PinVerifier::pin_reach_outcome` close the gap between a confirmed `ReachOutcome` and verifier-gated `dial`/`accept` — the outcome's `peer_public_line` becomes a pin in one call, failing closed when the encoded suite disagrees with the suite the exchange actually ran. The `reach` feature is now enabled by default; `PinParseError` names the failure modes. Integration coverage: a full in-memory VRC3 pairing driving a real loopback `VallumStream` exchange, including the suite-mismatch refusal.
+- **`vallum-demo --lan` zero-server direct pairing**: on a shared LAN the reference host now pairs with no third party at all — M1 travels as a multicast beacon on `239.255.73.17:51822`, and M2/M3 are served directly by the offerer from an in-process single-slot `MailboxStore` on its unicast socket, learned by the joiner from the beacon's source address. Proven end-to-end (`vallum-demo loopback --lan` pairs, validates the direct path, establishes the tunnel, and demonstrates validated roaming with zero rendezvous infrastructure).
+- **`reach_pairing` example**: a complete annotated walk-through of direct P2P Reach pairing — deterministic overlay allocation, the confirmation spark, VRP2 path validation with `PathChecklist`/`PathProbeDriver`, and a post-quantum `Channel` carrying application data — wired into `scripts/verify.sh` so it cannot rot.
+
+Zero wire-format changes: VRC3, VRM1, and VRP2 are untouched, and mixed-version peers interoperate exactly as before.
+
+## [0.5.2] - 2026-12-13
+
 ### Added — positioning analysis and enrolment-oracle decision record
 
 - **`docs/POSITIONING.md`**: a landscape-dated competitive analysis of the post-quantum tunnel space post-December-2026 (NSA advisory, WireGuard v2 announcement, Tailscale hybrid deployment, Nebula/ZeroTier-Quantum/OpenVPN/IKEv2 postures), recording what vallum wins, what it loses, and the supersession map — including corrections of two positioning claims that did not survive measurement. Analysis only; commits nothing.
 - **[ADR-0072](docs/adr/0072-reach-enrolment-oracle.md)**: proposed, pending operator ratification — Reach's enrolment layer is contractually data-plane-agnostic (dependency direction + opaque payloads + no cross-protocol key reuse), oracle/feeder implementation deferred behind explicit triggers, the PSK-feeder variant declined as occupied territory.
-
-## [0.5.2] - 2026-12-13
 
 ### Added — deliberate-rebind re-establishment (ADR-0073)
 
