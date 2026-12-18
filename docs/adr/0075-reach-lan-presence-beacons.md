@@ -1,7 +1,7 @@
 # ADR-0075: Reach LAN presence — key-continuity multicast beacons and the discovery trust boundary
 
 **Date**: 2026-12-18 (revised same day after corpus review)
-**Status**: draft — cryptographer consultation complete (RATIFY WITH AMENDMENTS, eight amendments incorporated verbatim); operator ratification pending
+**Status**: ratified by the operator (2026-12-19) — cryptographer consultation complete (RATIFY WITH AMENDMENTS, eight amendments incorporated verbatim); directional-key refinement added at implementation contact
 **Deciders**: agent draft from in-session design consultations; cryptographer consultation (qwen38, adversarial review, 2026-12-18); operator decision pending
 **Builds on**: [ADR-0061](0061-suite-0x0007-decaf448-ed448.md), [ADR-0062](0062-vrc2-cpace-reach-pairing.md), [ADR-0063](0063-reach-direct-path-manager.md), [ADR-0064](0064-reach-path-validation-state-machine.md), [ADR-0069](0069-handshake-round-trip-endpoint-evidence.md)
 **Design input**: in-session consultations (2026-12-18); operator corpus review — Note 30 (ECC incident), Note 26 (suite composition), the Reach pairing research report (ZRTP key-continuity precedent, magic-wormhole rendezvous analysis)
