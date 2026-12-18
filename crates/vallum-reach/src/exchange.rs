@@ -95,6 +95,11 @@ pub struct ReachOutcome {
     pub session_key: [u8; 32],
     /// 32-byte key used to authenticate `VRP2` direct-path probes.
     pub path_key: [u8; 32],
+    /// 32-byte pairwise presence key — ADR-0075 key continuity for `VRL1`
+    /// LAN beacons, derived from the pairing transcript at completion.
+    /// Full 256 bits, never truncated; continuity across sessions is the
+    /// point, so session rekeys never touch it — re-pairing rotates.
+    pub presence_key: [u8; 32],
     /// Short out-of-band confirmation string.
     pub confirmation: ConfirmationSpark,
     /// Role this peer occupied in the Reach exchange.
@@ -117,6 +122,7 @@ impl Drop for ReachOutcome {
     fn drop(&mut self) {
         scrub(&mut self.session_key);
         scrub(&mut self.path_key);
+        scrub(&mut self.presence_key);
     }
 }
 
@@ -125,6 +131,7 @@ impl fmt::Debug for ReachOutcome {
         f.debug_struct("ReachOutcome")
             .field("session_key", &"[REDACTED]")
             .field("path_key", &"[REDACTED]")
+            .field("presence_key", &"[REDACTED]")
             .field("confirmation", &self.confirmation)
             .field("role", &self.role)
             .field("peer_candidates", &self.peer_candidates)
@@ -718,6 +725,7 @@ fn finalize_outcome(
 ) -> Result<ReachOutcome, ReachError> {
     let session_key = derive_stage_key(suite, root, b"vallum:reach:sess:v3")?;
     let path_key = derive_stage_key(suite, root, b"vallum:reach:pathkey:v3")?;
+    let presence_key = derive_stage_key(suite, root, b"vallum:reach:presence:v1")?;
     let mut sas = [0u8; 4];
     suite.kdf(&[], root, b"vallum:reach:sas:v3", &mut sas)?;
     let code = u16::from_be_bytes([sas[0], sas[1]]) % 10_000;
@@ -728,6 +736,7 @@ fn finalize_outcome(
     Ok(ReachOutcome {
         session_key,
         path_key,
+        presence_key,
         confirmation,
         role,
         peer_public_line,

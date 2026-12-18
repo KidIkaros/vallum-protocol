@@ -30,6 +30,7 @@ pub mod migration;
 pub mod migration_driver;
 pub mod path;
 pub mod phrase;
+pub mod presence;
 pub mod probe;
 pub mod selected;
 

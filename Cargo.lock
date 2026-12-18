@@ -2222,6 +2222,7 @@ dependencies = [
 name = "vallum-reach"
 version = "0.7.1"
 dependencies = [
+ "blake3",
  "vallum-crypto",
  "vallum-crypto-sdk",
 ]
