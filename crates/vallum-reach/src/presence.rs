@@ -253,6 +253,21 @@ pub fn decode_presence(bytes: &[u8]) -> Result<PresenceDatagram, ReachError> {
     }
 }
 
+/// Derive a directional presence key from the pairwise root — the
+/// implementation-contact refinement ADR-0075 was amended with: emission
+/// and verification keys are direction-separated, so a reflected or looped
+/// emission keyed X→Y never verifies as presence at X (which verifies only
+/// Y→X). Both sides compute identical keys because both know both
+/// fingerprints; `emitter_fp` first, `peer_fp` second, and the verifier
+/// simply reverses the pair. BLAKE3's own derive-key construction supplies
+/// the domain separation.
+pub fn derive_directional_key(root: &[u8; 32], emitter_fp: &str, peer_fp: &str) -> [u8; 32] {
+    let context = format!("vallum presence v1 directional {emitter_fp} {peer_fp}");
+    let mut hasher = blake3::Hasher::new_derive_key(&context);
+    hasher.update(root);
+    *hasher.finalize().as_bytes()
+}
+
 /// Constant-time tag equality — the trial-verification comparison never
 /// short-circuits on position.
 fn tags_equal(a: &[u8; TAG_LEN], b: &[u8; TAG_LEN]) -> bool {
@@ -819,6 +834,38 @@ mod tests {
         assert!(m.ingest(2_000, Ipv4Addr::new(192, 168, 1, 40), &bytes2).is_empty());
         assert_eq!(m.failed_authentications(), 1);
         assert_eq!(m.liveness(pin), None);
+    }
+
+    #[test]
+    fn directional_keys_separate_reflection_from_presence() {
+        let root = [7u8; 32];
+        let forward = derive_directional_key(&root, "fp-of-x", "fp-of-y");
+        let backward = derive_directional_key(&root, "fp-of-y", "fp-of-x");
+        assert_ne!(forward, backward);
+        // deterministic — both sides compute identical keys from shared knowledge
+        assert_eq!(forward, derive_directional_key(&root, "fp-of-x", "fp-of-y"));
+        // a beacon keyed for the forward direction fails verification against the
+        // backward key — reflection dies cryptographically
+        let beacon = encode_presence(
+            &PresenceKey::from_bytes(forward),
+            1,
+            &[1],
+            &endpoints(),
+        )
+        .unwrap();
+        let decoded = decode_presence(&beacon).unwrap();
+        let PresenceDatagram::Presence {
+            authenticator,
+            authenticated_prefix,
+            ..
+        } = decoded
+        else {
+            panic!("expected presence");
+        };
+        let forward_key = PresenceKey::from_bytes(forward);
+        let backward_key = PresenceKey::from_bytes(backward);
+        assert_eq!(forward_key.authenticator(&authenticated_prefix), authenticator);
+        assert_ne!(backward_key.authenticator(&authenticated_prefix), authenticator);
     }
 
     #[test]
