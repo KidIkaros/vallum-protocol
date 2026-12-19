@@ -193,7 +193,11 @@ pub fn decode_presence(bytes: &[u8]) -> Result<PresenceDatagram, ReachError> {
         return Err(ReachError::WireFormat("unsupported VRL1 version"));
     }
     let kind = bytes[5];
-    let nonce = u64::from_be_bytes(bytes[6..14].try_into().expect("nonce slice len"));
+    let nonce = u64::from_be_bytes(
+        bytes[6..6 + NONCE_LEN]
+            .try_into()
+            .map_err(|_| ReachError::WireFormat("presence nonce truncated"))?,
+    );
     let caps_len = bytes[14] as usize;
     if caps_len > MAX_CAPS {
         return Err(ReachError::WireFormat(
@@ -413,6 +417,21 @@ pub struct PresenceMachine {
     budget_dropped: u64,
 }
 
+/// Shape metadata only — the pins carry presence keys, and key material
+/// must never reach a log line through a casual `{:?}` (channel.rs sets
+/// the same redaction pattern for handshake state).
+impl std::fmt::Debug for PresenceMachine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresenceMachine")
+            .field("pin_count", &self.pins.len())
+            .field("ingestion_count", &self.ingestion_count)
+            .field("failed_authentications", &self.failed_authentications)
+            .field("malformed", &self.malformed)
+            .field("budget_dropped", &self.budget_dropped)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PresenceMachine {
     /// Construct with validated configuration.
     pub fn new(config: PresenceConfig) -> Result<Self, ReachError> {
@@ -605,6 +624,7 @@ impl PresenceMachine {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -816,7 +836,7 @@ mod tests {
     #[test]
     fn a_long_silence_jumps_straight_through_stale_to_absent_with_both_events() {
         let mut m = machine();
-        let pin = m.add_pin(key(9));
+        let _pin = m.add_pin(key(9));
         let bytes = encode_presence(&key(9), 1, &[1], &endpoints()).unwrap();
         m.ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes);
         let events = m.poll(40_000);
