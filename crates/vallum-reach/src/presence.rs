@@ -128,12 +128,11 @@ fn encode_header(
     }
 }
 
-fn validate_shape(
-    capabilities: &[u8],
-    endpoints: &[PresenceEndpoint],
-) -> Result<(), ReachError> {
+fn validate_shape(capabilities: &[u8], endpoints: &[PresenceEndpoint]) -> Result<(), ReachError> {
     if capabilities.len() > MAX_CAPS {
-        return Err(ReachError::WireFormat("presence capabilities exceed four classes"));
+        return Err(ReachError::WireFormat(
+            "presence capabilities exceed four classes",
+        ));
     }
     if endpoints.is_empty() || endpoints.len() > MAX_ENDPOINTS {
         return Err(ReachError::WireFormat(
@@ -171,9 +170,12 @@ pub fn encode_offer(
 ) -> Result<Vec<u8>, ReachError> {
     validate_shape(capabilities, endpoints)?;
     if offer.is_empty() || offer.len() > MAX_OFFER_LEN {
-        return Err(ReachError::WireFormat("presence offer payload out of bounds"));
+        return Err(ReachError::WireFormat(
+            "presence offer payload out of bounds",
+        ));
     }
-    let mut out = Vec::with_capacity(17 + capabilities.len() + ENDPOINT_LEN * endpoints.len() + offer.len());
+    let mut out =
+        Vec::with_capacity(17 + capabilities.len() + ENDPOINT_LEN * endpoints.len() + offer.len());
     encode_header(&mut out, TYPE_OFFER, nonce, capabilities, endpoints);
     out.extend_from_slice(&(offer.len() as u16).to_be_bytes());
     out.extend_from_slice(offer);
@@ -194,7 +196,9 @@ pub fn decode_presence(bytes: &[u8]) -> Result<PresenceDatagram, ReachError> {
     let nonce = u64::from_be_bytes(bytes[6..14].try_into().expect("nonce slice len"));
     let caps_len = bytes[14] as usize;
     if caps_len > MAX_CAPS {
-        return Err(ReachError::WireFormat("presence capabilities length out of bounds"));
+        return Err(ReachError::WireFormat(
+            "presence capabilities length out of bounds",
+        ));
     }
     let endpoint_count_off = 15 + caps_len;
     if bytes.len() <= endpoint_count_off {
@@ -202,7 +206,9 @@ pub fn decode_presence(bytes: &[u8]) -> Result<PresenceDatagram, ReachError> {
     }
     let endpoint_count = bytes[endpoint_count_off] as usize;
     if endpoint_count == 0 || endpoint_count > MAX_ENDPOINTS {
-        return Err(ReachError::WireFormat("presence endpoint count out of bounds"));
+        return Err(ReachError::WireFormat(
+            "presence endpoint count out of bounds",
+        ));
     }
     let endpoints_off = endpoint_count_off + 1;
     let endpoints_len = endpoint_count * ENDPOINT_LEN;
@@ -222,7 +228,9 @@ pub fn decode_presence(bytes: &[u8]) -> Result<PresenceDatagram, ReachError> {
     match kind {
         TYPE_PRESENCE => {
             if bytes.len() != tail + TAG_LEN {
-                return Err(ReachError::WireFormat("presence authenticator length mismatch"));
+                return Err(ReachError::WireFormat(
+                    "presence authenticator length mismatch",
+                ));
             }
             let mut authenticator = [0u8; TAG_LEN];
             authenticator.copy_from_slice(&bytes[tail..]);
@@ -323,7 +331,9 @@ impl PresenceConfig {
             || self.ingestion_budget == 0
             || self.ingestion_interval_ms == 0
         {
-            return Err(ReachError::WireFormat("invalid presence timing configuration"));
+            return Err(ReachError::WireFormat(
+                "invalid presence timing configuration",
+            ));
         }
         Ok(self)
     }
@@ -458,7 +468,10 @@ impl PresenceMachine {
 
     /// Liveness snapshot for one pin, evaluated now.
     pub fn liveness(&self, pin: usize) -> Option<PresenceLiveness> {
-        self.pins.get(pin).and_then(|p| p.as_ref()).map(|p| p.liveness)
+        self.pins
+            .get(pin)
+            .and_then(|p| p.as_ref())
+            .map(|p| p.liveness)
     }
 
     /// Counter: beacons carrying structurally valid VRL1 framing whose
@@ -481,7 +494,9 @@ impl PresenceMachine {
     }
 
     fn ingestion_admits(&mut self, now_ms: u64) -> bool {
-        if now_ms.saturating_sub(self.ingestion_window_start_ms) >= self.config.ingestion_interval_ms {
+        if now_ms.saturating_sub(self.ingestion_window_start_ms)
+            >= self.config.ingestion_interval_ms
+        {
             self.ingestion_window_start_ms = now_ms;
             self.ingestion_count = 0;
         }
@@ -565,7 +580,9 @@ impl PresenceMachine {
         let mut events = Vec::new();
         for (idx, slot) in self.pins.iter_mut().enumerate() {
             let Some(state) = slot else { continue };
-            let Some(last) = state.last_seen_ms else { continue };
+            let Some(last) = state.last_seen_ms else {
+                continue;
+            };
             let silence = now_ms.saturating_sub(last);
             match state.liveness {
                 PresenceLiveness::Present if silence >= self.config.stale_after_ms => {
@@ -682,7 +699,12 @@ mod tests {
         let bytes = encode_presence(&key(9), 1, &[1], &endpoints()).unwrap();
         let events = m.ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes);
         assert_eq!(events.len(), 1);
-        let PresenceEvent::Present { pin: p, endpoints: eps, .. } = &events[0] else {
+        let PresenceEvent::Present {
+            pin: p,
+            endpoints: eps,
+            ..
+        } = &events[0]
+        else {
             panic!("expected present");
         };
         assert_eq!(*p, pin);
@@ -719,12 +741,21 @@ mod tests {
         let mut m = machine();
         let pin = m.add_pin(key(9));
         let bytes = encode_presence(&key(9), 100, &[1], &endpoints()).unwrap();
-        assert_eq!(m.ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes).len(), 1);
+        assert_eq!(
+            m.ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes)
+                .len(),
+            1
+        );
         // identical datagram — duplicate delivery or replay — dropped
-        assert!(m.ingest(1_100, Ipv4Addr::new(192, 168, 1, 40), &bytes).is_empty());
+        assert!(m
+            .ingest(1_100, Ipv4Addr::new(192, 168, 1, 40), &bytes)
+            .is_empty());
         // a fresh nonce at the next cadence tick is accepted
         let next = encode_presence(&key(9), 101, &[1], &endpoints()).unwrap();
-        assert_eq!(m.ingest(2_500, Ipv4Addr::new(192, 168, 1, 40), &next).len(), 1);
+        assert_eq!(
+            m.ingest(2_500, Ipv4Addr::new(192, 168, 1, 40), &next).len(),
+            1
+        );
         assert_eq!(m.liveness(pin), Some(PresenceLiveness::Present));
     }
 
@@ -738,16 +769,26 @@ mod tests {
         m.add_pin(key(9));
         for nonce in 1..=4u64 {
             let bytes = encode_presence(&key(9), nonce, &[1], &endpoints()).unwrap();
-            assert_eq!(m.ingest(nonce * 1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes).len(), 1);
+            assert_eq!(
+                m.ingest(nonce * 1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes)
+                    .len(),
+                1
+            );
         }
         // nonce 2 is still inside the window [2,3,4] and drops
         let replay2 = encode_presence(&key(9), 2, &[1], &endpoints()).unwrap();
-        assert!(m.ingest(5_000, Ipv4Addr::new(192, 168, 1, 40), &replay2).is_empty());
+        assert!(m
+            .ingest(5_000, Ipv4Addr::new(192, 168, 1, 40), &replay2)
+            .is_empty());
         // nonce 1 has been evicted by the window of 3 — a replay of it now passes
         // the nonce check, which the ADR accepts: the window-size arithmetic is
         // documented policy, and candidacy-not-verdict caps the cost.
         let replay = encode_presence(&key(9), 1, &[1], &endpoints()).unwrap();
-        assert_eq!(m.ingest(5_100, Ipv4Addr::new(192, 168, 1, 40), &replay).len(), 1);
+        assert_eq!(
+            m.ingest(5_100, Ipv4Addr::new(192, 168, 1, 40), &replay)
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -760,11 +801,15 @@ mod tests {
         assert!(m.poll(5_000).is_empty());
         // past stale_after (6s): stale
         let events = m.poll(8_000);
-        assert!(events.iter().any(|e| matches!(e, PresenceEvent::Stale { pin: p } if *p == pin)));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PresenceEvent::Stale { pin: p } if *p == pin)));
         assert_eq!(m.liveness(pin), Some(PresenceLiveness::Stale));
         // past absent_after (30s): absent
         let events = m.poll(32_000);
-        assert!(events.iter().any(|e| matches!(e, PresenceEvent::Absent { pin: p } if *p == pin)));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PresenceEvent::Absent { pin: p } if *p == pin)));
         assert_eq!(m.liveness(pin), Some(PresenceLiveness::Absent));
     }
 
@@ -775,8 +820,12 @@ mod tests {
         let bytes = encode_presence(&key(9), 1, &[1], &endpoints()).unwrap();
         m.ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes);
         let events = m.poll(40_000);
-        assert!(events.iter().any(|e| matches!(e, PresenceEvent::Stale { .. })));
-        assert!(events.iter().any(|e| matches!(e, PresenceEvent::Absent { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PresenceEvent::Stale { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, PresenceEvent::Absent { .. })));
     }
 
     #[test]
@@ -785,7 +834,9 @@ mod tests {
         m.add_pin(key(9));
         m.set_local_addrs(vec![Ipv4Addr::new(192, 168, 1, 40)]);
         let bytes = encode_presence(&key(9), 1, &[1], &endpoints()).unwrap();
-        assert!(m.ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes).is_empty());
+        assert!(m
+            .ingest(1_000, Ipv4Addr::new(192, 168, 1, 40), &bytes)
+            .is_empty());
     }
 
     #[test]
@@ -831,7 +882,9 @@ mod tests {
         m.remove_pin(pin);
         // the same key now fails authentication — erasure is total
         let bytes2 = encode_presence(&key(9), 2, &[1], &endpoints()).unwrap();
-        assert!(m.ingest(2_000, Ipv4Addr::new(192, 168, 1, 40), &bytes2).is_empty());
+        assert!(m
+            .ingest(2_000, Ipv4Addr::new(192, 168, 1, 40), &bytes2)
+            .is_empty());
         assert_eq!(m.failed_authentications(), 1);
         assert_eq!(m.liveness(pin), None);
     }
@@ -846,13 +899,8 @@ mod tests {
         assert_eq!(forward, derive_directional_key(&root, "fp-of-x", "fp-of-y"));
         // a beacon keyed for the forward direction fails verification against the
         // backward key — reflection dies cryptographically
-        let beacon = encode_presence(
-            &PresenceKey::from_bytes(forward),
-            1,
-            &[1],
-            &endpoints(),
-        )
-        .unwrap();
+        let beacon =
+            encode_presence(&PresenceKey::from_bytes(forward), 1, &[1], &endpoints()).unwrap();
         let decoded = decode_presence(&beacon).unwrap();
         let PresenceDatagram::Presence {
             authenticator,
@@ -864,8 +912,14 @@ mod tests {
         };
         let forward_key = PresenceKey::from_bytes(forward);
         let backward_key = PresenceKey::from_bytes(backward);
-        assert_eq!(forward_key.authenticator(&authenticated_prefix), authenticator);
-        assert_ne!(backward_key.authenticator(&authenticated_prefix), authenticator);
+        assert_eq!(
+            forward_key.authenticator(&authenticated_prefix),
+            authenticator
+        );
+        assert_ne!(
+            backward_key.authenticator(&authenticated_prefix),
+            authenticator
+        );
     }
 
     #[test]
