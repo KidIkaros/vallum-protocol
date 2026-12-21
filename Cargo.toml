@@ -10,6 +10,7 @@ members = [
     "crates/vallum-carrier",
     "crates/vallum-reach",
     "crates/vallum-tokio",
+    "crates/vallum-bastion",
     "crates/vallum-demo",
     "crates/vallum-protocol-tests",
 ]
@@ -35,6 +36,7 @@ vallum-core = { path = "crates/vallum-core" }
 vallum-tunnel = { path = "crates/vallum-tunnel" }
 vallum-carrier = { path = "crates/vallum-carrier" }
 vallum-reach = { path = "crates/vallum-reach" }
+vallum-bastion = { path = "crates/vallum-bastion" }
 
 # The only non-Vallum dependencies of the protocol library crates: prefix
 # matching for cryptokey routing and optional OS randomness behind `os-rng`.
