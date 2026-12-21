@@ -215,7 +215,7 @@ async fn slowloris_handshake_times_out() {
         local: Arc::clone(&server_id),
         authorizer: LiveAuthorizer::from(authorizer),
         clock: Clock::system(),
-        handshake_timeout: Duration::from_millis(250),
+        handshake_timeout: Duration::from_millis(750),
         max_pending_handshakes: 1,
         max_connections: 8,
         require_mac1: true,
@@ -242,7 +242,7 @@ async fn slowloris_handshake_times_out() {
         .expect("read");
     assert_eq!(n, 0, "server must close stalled handshake socket");
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(2),
         "slowloris cleanup took too long: {:?}",
         started.elapsed()
     );

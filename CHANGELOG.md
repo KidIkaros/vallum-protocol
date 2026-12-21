@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-21
+
+### Added — `vallum-bastion` consolidated with generic Frame-0 hook
+
+- **Consolidated `crates/vallum-bastion` into the `vallum-protocol` workspace** (Suite `0x0006` / `0x0007`, pre-KEM `MAC1` flood admission, encrypted `orgb2:` key custody, ephemeral `vgrant1:` CA grants with stat-cached live reload, local `0600` Unix key agent, and stealth `:443` TLS + `HTTP/1.1 Upgrade: vallum` traversal).
+- **Generic post-handshake Frame-0 hook (`vallum_bastion::frame0`)**: added `Frame0Authenticator`, `SessionLiveness`, `Frame0Stream`, `BoxFuture`, and `Frame0Error` traits so external capability-identity protocols can bind Frame-0 exchanges directly to `AuthenticatedSession::transcript` and enforce periodic revocation/expiry cutoffs on active tunnels with zero dependency on external identity crates.
+- **Client EOF/shutdown fixes**: `vallum-bastion proxy` shuts down its Tokio runtime in the background (`rt.shutdown_background()`) so process exit never stalls on a pending `tokio::io::stdin()` read after remote cutoff while OpenSSH holds stdin open; `vallum-bastion probe` now exits non-zero with `UnexpectedEof` if the remote closes before sending an upstream banner.
+- **`vallum-reach` VRL1 LAN presence beacons & ADRs 0075/0076** (merged from `origin/main`): directional presence keys, codec and sans-IO presence machine, pairing derivation, and pin-bound application authorization records.
+- **Zero wire-format changes.** Existing `vallum-core`, `vallum-tunnel`, `vallum-carrier`, `vallum-reach`, and `vallum-tokio` crates remain unaffected.
+
 ## [0.7.1] - 2026-12-14
 
 ### Fixed
