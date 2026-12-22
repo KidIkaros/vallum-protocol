@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+### Added — ADR-0076 prelude attestation & ADR-0075 `VPR1` / edge LAN presence
+
+- **Full 256-bit pin fingerprint (`vallum-core` / `vallum-tokio`)**: added `PEER_FINGERPRINT_SIZE` (32) and `peer_fingerprint` in `vallum_core::handshake::hint`; `peer_hint` now strictly truncates `peer_fingerprint` to its first 8 bytes so ADR-0076's invariant holds by construction. Added `PeerPin::fingerprint()` and `PeerPin::fingerprint_hex()`.
+- **ADR-0076 prelude attestation (`vallum_tokio::attest`)**: connection-scoped `VALLUM-ATTEST <64-hex-fp> <64-hex-token>\r\n` (portable TCP) and `VALLUM-ATTEST <64-hex-fp>\r\n` (preferred Linux Unix socket with `SO_PEERCRED` + optional `/proc/<pid>/exe` check). Strictly byte-by-byte `\r\n` reading with zero over-read into client traffic; scrubbed/redacted `ProvenanceToken` with constant-time compare and `0600` file persistence; rejects 8-byte peer hints, uppercase hex, trailing fields, missing `\r\n`, and oversized lines. Carries zero scope vocabulary (ADR-0076 §4 / ADR-0059). Works under `--no-default-features`.
+- **ADR-0075 `VPR1` provisioning codec (`vallum_reach::presence`)**: added `PROVISION_MAGIC` (`VPR1`), `PROVISION_TYPE_ROOT_KEY` (`0x01`), `PROVISION_FRAME_LEN` (`37`), `encode_provision_frame`, and strict fail-closed `decode_provision_frame`.
+- **ADR-0075 edge LAN presence driver (`vallum_tokio::presence`, feature `reach`)**: async UDP multicast driver (`PresenceEdge`, default `239.255.73.17:51822`, TTL=1, loopback-on) wrapping sans-IO `PresenceMachine`, plus `send_presence_provision` / `recv_presence_provision` over `VallumStream`.
+- **Zero new external dependencies.** `#![forbid(unsafe_code)]` and `--no-default-features` compatibility preserved across all workspace crates.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added — `vallum-bastion` consolidated with generic Frame-0 hook

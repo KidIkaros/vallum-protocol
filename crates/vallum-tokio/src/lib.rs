@@ -25,8 +25,18 @@ use vallum_protocol::{
     DEFAULT_HANDSHAKE_READ_TIMEOUT,
 };
 
+pub mod attest;
+#[cfg(feature = "reach")]
+pub mod presence;
 pub mod verify;
 
+#[cfg(unix)]
+pub use attest::{accept_unix_attested, verify_unix_peer, UnixPeerPolicy};
+pub use attest::{
+    format_token_prelude, format_unix_prelude, read_token_prelude, read_unix_prelude,
+    write_token_prelude, write_unix_prelude, AttestError, AttestedPeer, PinFingerprint,
+    ProvenanceToken, MAX_PRELUDE_LEN, PRELUDE_PREFIX, PROVENANCE_TOKEN_LEN,
+};
 #[cfg(feature = "origin-crypto")]
 pub use verify::{parse_pin_file, PinFileError, PinParseError};
 pub use verify::{AcceptGate, AcceptPermit, PeerPin, PeerVerifier, PinVerifier};

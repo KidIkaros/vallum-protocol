@@ -149,7 +149,7 @@ mod keyschedule;
 mod psk_tag;
 
 pub use admission::{resp_tag, verify_resp_tag, RESP_TAG_SIZE};
-pub use hint::{peer_hint, PEER_HINT_SIZE};
+pub use hint::{peer_fingerprint, peer_hint, PEER_FINGERPRINT_SIZE, PEER_HINT_SIZE};
 
 use admission::derive_resp_tag_key;
 use hint::hint_crypt;

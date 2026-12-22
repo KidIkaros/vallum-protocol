@@ -35,6 +35,49 @@ const MAX_OFFER_LEN: usize = 1200;
 /// Length of a pairwise presence key in bytes — full 256 bits, never truncated.
 pub const PRESENCE_KEY_LEN: usize = 32;
 
+/// Magic header for the in-tunnel presence-key provisioning frame (ADR-0075 §5).
+pub const PROVISION_MAGIC: &[u8; 4] = b"VPR1";
+/// Type tag byte identifying a 256-bit root presence key payload.
+pub const PROVISION_TYPE_ROOT_KEY: u8 = 0x01;
+/// Exact wire length of a `VPR1` provisioning frame (`4 + 1 + 32 = 37` bytes).
+pub const PROVISION_FRAME_LEN: usize = 37;
+
+/// Encode a `VPR1` in-tunnel provisioning frame carrying `root_key` (ADR-0075 §5).
+///
+/// The frame is written once by the serving side inside an already-authenticated
+/// tunnel session before any application byte flows.
+#[must_use]
+pub fn encode_provision_frame(root_key: &PresenceKey) -> [u8; PROVISION_FRAME_LEN] {
+    let mut out = [0u8; PROVISION_FRAME_LEN];
+    out[..4].copy_from_slice(PROVISION_MAGIC);
+    out[4] = PROVISION_TYPE_ROOT_KEY;
+    out[5..].copy_from_slice(&root_key.0);
+    out
+}
+
+/// Strictly decode a `VPR1` in-tunnel provisioning frame (exact 37 bytes).
+///
+/// Fails closed on any length, magic, or type mismatch so a skewed or corrupt
+/// peer closes loudly rather than splicing 37 bytes into application data.
+pub fn decode_provision_frame(bytes: &[u8]) -> Result<PresenceKey, ReachError> {
+    if bytes.len() != PROVISION_FRAME_LEN {
+        return Err(ReachError::WireFormat(
+            "VPR1 provision frame must be exactly 37 bytes",
+        ));
+    }
+    if &bytes[..4] != PROVISION_MAGIC {
+        return Err(ReachError::WireFormat("invalid VPR1 provision frame magic"));
+    }
+    if bytes[4] != PROVISION_TYPE_ROOT_KEY {
+        return Err(ReachError::WireFormat(
+            "unsupported VPR1 provision frame type",
+        ));
+    }
+    let mut key = [0u8; PRESENCE_KEY_LEN];
+    key.copy_from_slice(&bytes[5..]);
+    Ok(PresenceKey::from_bytes(key))
+}
+
 /// A pairwise presence key, scrubbed on drop. Public-key-free authentication:
 /// continuity of presence is continuity of this symmetric material.
 #[derive(Clone, PartialEq, Eq)]
@@ -948,5 +991,31 @@ mod tests {
         let debug = format!("{k:?}");
         assert!(debug.contains("REDACTED"));
         assert!(!debug.contains("9,"));
+    }
+
+    #[test]
+    fn provision_frame_roundtrips_and_rejects_malformed() {
+        let k = key(42);
+        let frame = encode_provision_frame(&k);
+        assert_eq!(frame.len(), PROVISION_FRAME_LEN);
+        assert_eq!(&frame[..4], PROVISION_MAGIC);
+        assert_eq!(frame[4], PROVISION_TYPE_ROOT_KEY);
+        assert_eq!(decode_provision_frame(&frame).unwrap().0, k.0);
+
+        // Wrong lengths
+        assert!(decode_provision_frame(&frame[..36]).is_err());
+        let mut long = frame.to_vec();
+        long.push(0);
+        assert!(decode_provision_frame(&long).is_err());
+
+        // Wrong magic
+        let mut bad_magic = frame;
+        bad_magic[0] = b'X';
+        assert!(decode_provision_frame(&bad_magic).is_err());
+
+        // Wrong type tag
+        let mut bad_type = frame;
+        bad_type[4] = 0x02;
+        assert!(decode_provision_frame(&bad_type).is_err());
     }
 }

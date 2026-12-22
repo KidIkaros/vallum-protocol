@@ -13,6 +13,9 @@ use crate::keys::NONCE_SIZE;
 
 // ── peer hint (P6) ───────────────────────────────────────────────────
 
+/// Length of the full peer pin fingerprint, in bytes (ADR-0076).
+pub const PEER_FINGERPRINT_SIZE: usize = 32;
+
 /// Length of the peer hint, in bytes.
 ///
 /// Eight bytes is a birthday bound of 2^32 peers and a negligible false-match
@@ -29,6 +32,21 @@ const PEER_HINT_SALT: &[u8] = b"vallum/peer-hint/seal/v1";
 /// Label for the key that seals the hint.
 const PEER_HINT_KEY_INFO: &[u8] = b"vallum/peer-hint/key/v1";
 
+/// The full 256-bit pin fingerprint for a static KEM public key (ADR-0076).
+///
+/// Computed over `suite_id ‖ public_key` under `PEER_HINT_DOMAIN`. The 8-byte
+/// [`peer_hint`] is strictly the first [`PEER_HINT_SIZE`] bytes of this value.
+#[must_use]
+pub fn peer_fingerprint(
+    suite: &dyn CryptoSuite,
+    public: &KemPublicKey,
+) -> [u8; PEER_FINGERPRINT_SIZE] {
+    suite.hash(
+        PEER_HINT_DOMAIN,
+        &frame(&[&suite.suite_id().to_be_bytes(), public.as_bytes()]),
+    )
+}
+
 /// The peer hint for a static KEM public key.
 ///
 /// A short fingerprint of the *key*, not of a name: the responder derives it
@@ -39,10 +57,7 @@ const PEER_HINT_KEY_INFO: &[u8] = b"vallum/peer-hint/key/v1";
 /// connecting, and even recover the key by brute force over a small peer set.
 #[must_use]
 pub fn peer_hint(suite: &dyn CryptoSuite, public: &KemPublicKey) -> [u8; PEER_HINT_SIZE] {
-    let digest = suite.hash(
-        PEER_HINT_DOMAIN,
-        &frame(&[&suite.suite_id().to_be_bytes(), public.as_bytes()]),
-    );
+    let digest = peer_fingerprint(suite, public);
     let mut hint = [0u8; PEER_HINT_SIZE];
     hint.copy_from_slice(&digest[..PEER_HINT_SIZE]);
     hint

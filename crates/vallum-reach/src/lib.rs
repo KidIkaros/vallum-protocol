@@ -73,6 +73,12 @@ pub use phrase::{
     derive_auto_slot, derive_phrase_slot, epoch_window, generate_phrase, lookup_word, parse_phrase,
     word_at, ReachPhrase, SlotCredentials, EPOCH_WINDOW_SECS, MAX_CHANNEL, MIN_CHANNEL, WORDLIST,
 };
+pub use presence::{
+    decode_presence, decode_provision_frame, derive_directional_key, encode_offer, encode_presence,
+    encode_provision_frame, PresenceConfig, PresenceDatagram, PresenceEndpoint, PresenceEvent,
+    PresenceKey, PresenceLiveness, PresenceMachine, PRESENCE_KEY_LEN, PROVISION_FRAME_LEN,
+    PROVISION_MAGIC, PROVISION_TYPE_ROOT_KEY,
+};
 pub use probe::{
     candidate_pair_id, decode_path_probe, encode_path_probe, encode_path_probe_with_id,
     exact_path_id, verify_path_probe, PathProbe, PathProbeKind, PATH_PROBE_LEN,

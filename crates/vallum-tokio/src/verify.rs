@@ -22,7 +22,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[cfg(feature = "os-rng")]
 use tokio::net::{TcpStream, ToSocketAddrs};
-use vallum_protocol::sans_io::core::handshake::{peer_hint, PEER_HINT_SIZE};
+use vallum_protocol::sans_io::core::handshake::{
+    peer_fingerprint, peer_hint, PEER_FINGERPRINT_SIZE, PEER_HINT_SIZE,
+};
 use vallum_protocol::{CryptoSuite, PeerIdentity};
 #[cfg(feature = "os-rng")]
 use vallum_protocol::{HandshakeConfig, StaticIdentity};
@@ -70,6 +72,23 @@ impl PeerPin {
     #[must_use]
     pub fn hint(&self) -> [u8; PEER_HINT_SIZE] {
         peer_hint(self.suite.as_ref(), self.peer.kem())
+    }
+
+    /// The full 256-bit pin fingerprint (ADR-0076). Its first 8 bytes equal [`Self::hint`].
+    #[must_use]
+    pub fn fingerprint(&self) -> [u8; PEER_FINGERPRINT_SIZE] {
+        peer_fingerprint(self.suite.as_ref(), self.peer.kem())
+    }
+
+    /// Lowercase 64-character hex encoding of [`Self::fingerprint`].
+    #[must_use]
+    pub fn fingerprint_hex(&self) -> String {
+        let mut out = String::with_capacity(PEER_FINGERPRINT_SIZE * 2);
+        for b in self.fingerprint() {
+            use fmt::Write as _;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
     }
 
     /// Parses a `vallum1:` public line into a [`PeerPin`].
