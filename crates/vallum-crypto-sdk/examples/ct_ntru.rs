@@ -23,10 +23,10 @@
 
 use std::hint::black_box;
 
-use dudect_bencher::rand::RngExt;
-use dudect_bencher::{ctbench_main, BenchRng, Class, CtRunner};
 use origin_crypto_sdk::drbg::ChaCha20Rng;
 use origin_crypto_sdk::pqc::ntru_prime::{Ciphertext, NtruPrime, PrivateKey};
+use vallum_dudect::rand::RngExt;
+use vallum_dudect::{ctbench_main, BenchRng, Class, CtRunner};
 
 /// How many timed samples each class contributes. DudeCT crops the runtime
 /// distributions, so this is comfortably more than it needs while keeping the

@@ -16,8 +16,8 @@
 
 use std::hint::black_box;
 
-use dudect_bencher::rand::RngExt;
-use dudect_bencher::{ctbench_main, BenchRng, Class, CtRunner};
+use vallum_dudect::rand::RngExt;
+use vallum_dudect::{ctbench_main, BenchRng, Class, CtRunner};
 
 const LEN: usize = 64;
 

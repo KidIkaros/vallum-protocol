@@ -13,6 +13,7 @@ members = [
     "crates/vallum-bastion",
     "crates/vallum-demo",
     "crates/vallum-protocol-tests",
+    "crates/vallum-dudect",
 ]
 
 # Vallum is the standalone protocol repository: hybrid post-quantum AKE,
@@ -21,7 +22,7 @@ members = [
 # contract (versioned and negotiated on the wire), and crate semver is the
 # implementation's own line. See `docs/adr/0059-vallum-is-the-protocol-the-vpn-is-a-product.md`.
 [workspace.package]
-version = "0.9.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0 AND LicenseRef-MITNC-1.0"

@@ -45,3 +45,16 @@ name = "candidate_pairs"
 path = "fuzz_targets/candidate_pairs.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "presence_decode"
+path = "fuzz_targets/presence_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "presence_provision_decode"
+path = "fuzz_targets/presence_provision_decode.rs"
+test = false
+doc = false
+

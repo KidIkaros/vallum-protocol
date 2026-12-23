@@ -6,7 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
+### Frozen — semver stability lock
+
+- **`v1` wire protocol frozen**: the tunnel handshake (M1/M2/M3), transport framing, carrier codecs, and the Reach frame family (`VRC3`/`VRM1`/`VRR1`/`VRP2`/`VRL1`/`VPR1`) are now stability-committed. Breaking wire changes require a wire-version bump, not a patch/minor. The consolidated wire-visible history since `v0.1.1` — two breaking changes (both ADR-0071, the FN-DSA migration) plus every additive surface — is ledgered in [`docs/WIRE-DELTAS.md`](docs/WIRE-DELTAS.md).
+- **Public API freeze**: `vallum-core`, `vallum-tunnel`, `vallum-carrier`, `vallum-reach`, `vallum-tokio`, and `vallum-protocol` public surfaces are semver-committed. `vallum-bastion` and `vallum-demo` remain operator tooling — versioned in lockstep but not part of the library stability contract.
+- **Tamarin verification**: both models (`vallum.spthy`, `psk_tag.spthy`) verify all lemmas — `scripts/verify-tamarin.sh` passes end to end.
+
+### Added
+
+- **`VRL1`/`VPR1` fuzz targets** (`presence_decode`, `presence_provision_decode`): strict-decoder coverage for the v0.8.0/v0.9.0 presence and provisioning surfaces, joining the existing mailbox/candidate/path-probe harnesses. Smoke-verified: 10.2M combined executions, zero crashes.
+
+### Fixed — supply-chain hygiene
+
+- **`cargo audit` is now zero-warning**: `dudect-bencher` 0.7 (dev-dependency for the constant-time benches) pulled `clap` v2 → `ansi_term` + `atty` (unmaintained, unaligned-read advisory). The 747-line MIT/Apache harness is vendored as `crates/vallum-dudect` with the clap dependency removed (the CLI surface is two optional positional arguments — hand-rolled parsing, identical behavior) and `ctrlc` for clean interruption. Positive control verified: `ct_control` shows the expected high separation; zero crypto or statistics behavior change.
+
+### Changed — licensing
+
+- **Dual-licensed: `Apache-2.0 AND LicenseRef-MITNC-1.0`** (MIT + NO CLAUDE License, https://github.com/the-shop/mitnc). Both licenses apply simultaneously: everyone keeps full Apache-2.0 freedoms except Anthropic, PBC, its affiliates, agents, and automated systems, which receive no license or right of any kind. Versions up to and including 0.9.0 remain available under Apache-2.0 only; the dual license takes effect from this release forward.
+
 ## [0.9.0] - 2026-12-21
+
 
 ### Added — ADR-0076 prelude attestation & ADR-0075 `VPR1` / edge LAN presence
 

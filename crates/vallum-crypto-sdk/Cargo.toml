@@ -30,4 +30,4 @@ origin-crypto-sdk.workspace = true
 # to a `harness = false` target, and dudect-bencher's CLI refuses it. Examples
 # get dev-dependencies and no injected arguments, and `cargo run --release
 # --example ct_ntru` is exactly what dudect-bencher documents.
-dudect-bencher = "0.7"
+vallum-dudect = { path = "../vallum-dudect" }

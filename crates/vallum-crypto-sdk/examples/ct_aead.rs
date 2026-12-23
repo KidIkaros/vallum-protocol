@@ -26,9 +26,9 @@
 
 use std::hint::black_box;
 
-use dudect_bencher::rand::RngExt;
-use dudect_bencher::{ctbench_main, BenchRng, Class, CtRunner};
 use origin_crypto_sdk::chacha20_blake3::ChaCha20Blake3;
+use vallum_dudect::rand::RngExt;
+use vallum_dudect::{ctbench_main, BenchRng, Class, CtRunner};
 
 /// Plaintext size: large enough that the ChaCha pass on the success path is a
 /// visible fraction of the work, which is what makes benchmark 3 informative.
