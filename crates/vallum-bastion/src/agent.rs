@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Local memory-resident key agent over a `0600` Unix domain socket (`VAGENT1`).
 //!

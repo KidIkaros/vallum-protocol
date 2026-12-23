@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! The data-plane key schedule: expanding a session's root key into directional
 //! AEAD keys and nonce prefixes.

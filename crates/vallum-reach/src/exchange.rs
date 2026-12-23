@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! 3-message ephemeral hybrid PQ-KEM + CPace Reach pairing state machine.
 //!

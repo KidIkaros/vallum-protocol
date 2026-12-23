@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 #
 # One-command reproducer for external auditors inspecting a frozen
 # vallum-protocol snapshot paired with pinned origin-crypto-sdk.

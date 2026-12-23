@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Property-based tests for `vallum-carrier` codecs (`segment`, `lwo`, `stream`, `ss`).
 

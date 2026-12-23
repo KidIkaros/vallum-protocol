@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Pure wire codecs and sans-IO semantics for the blind rendezvous mailbox (`VRM1`).
 

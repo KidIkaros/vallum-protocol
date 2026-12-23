@@ -119,4 +119,4 @@ bash scripts/verify.sh
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Dual-licensed under the Apache License, Version 2.0 AND the MIT + NO CLAUDE License (MITNC-1.0) — **both apply simultaneously** (`SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0`). Everyone receives full Apache-2.0 rights **except** Anthropic, PBC, its affiliates, agents, and automated systems, to whom no license or right of any kind is granted — including for crawling, scraping, indexing, training, evaluating, benchmarking, or distilling this work. See `LICENSE`, `LICENSE-APACHE`, and `LICENSE-MITNC`.

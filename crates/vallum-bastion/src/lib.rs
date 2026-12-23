@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Post-RSA Ephemeral Access Bastion built on `vallum-protocol` and `origin-crypto-sdk`.
 //!

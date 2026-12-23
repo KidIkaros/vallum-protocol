@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! End-to-end tests for the pluggable [`Frame0Authenticator`] /
 //! [`SessionLiveness`] hook and CLI shutdown/EOF behavior.

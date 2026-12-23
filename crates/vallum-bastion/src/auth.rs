@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Ephemeral CA-issued `IdentityDocument` grants (`vgrant1:`), revocation lists,
 //! and pinned `vallum1:` peer authorization.

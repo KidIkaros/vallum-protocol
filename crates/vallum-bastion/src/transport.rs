@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Hardened `BastionStream<T>` transport with pre-KEM `MAC1` flood admission and
 //! optional `HTTP/1.1 Upgrade: vallum` reverse-proxy traversal.

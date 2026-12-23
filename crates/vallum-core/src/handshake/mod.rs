@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Vallum's three-message hybrid-KEM authenticated key exchange (KEM-AKE).
 //!

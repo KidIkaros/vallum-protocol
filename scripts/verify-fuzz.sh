@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 #
 # Bounded fuzz smoke for the wire-decode surfaces. Deliberately separate
 # from verify.sh: libFuzzer needs nightly + cargo-fuzz, which a bare clone

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Encrypted `"ORGB"` v2 (`orgb2:`) and headless `0600` master seed custody.
 

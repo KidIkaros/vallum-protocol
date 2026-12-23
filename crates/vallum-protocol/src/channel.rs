@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! High-level 3-message handshake and committing AEAD channel (`Initiator` / `Responder` / `Channel`).
 //!

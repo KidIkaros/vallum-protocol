@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Frozen JSON Known Answer Test (KAT) vectors for `vallum-protocol` v1.
 //!

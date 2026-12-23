@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! The reference host: one complete Vallum peer, composed exactly the way a
 //! downstream integrator would compose it.

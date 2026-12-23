@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Post-RSA encrypted bastion / SSH-over-Vallum relay example built on `vallum-tokio`.
 //!

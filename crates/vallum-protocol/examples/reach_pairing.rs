@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Direct peer-to-peer Reach pairing followed by `VRP2` path validation and a
 //! post-quantum `Channel` exchange — no server or third party in the loop.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 #
 # Symbolic verification gate: re-prove the Tamarin models of the handshake
 # and the configured-PSK admission surface.

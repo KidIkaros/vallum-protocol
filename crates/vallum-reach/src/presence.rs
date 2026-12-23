@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! `VRL1` LAN presence — key-continuity multicast beacons (ADR-0075).
 //!

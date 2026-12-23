@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Tokio edge LAN presence driver and `VPR1` provisioning helpers (ADR-0075).
 //!

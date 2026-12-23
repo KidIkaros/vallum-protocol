@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Integration tests for the `PeerVerifier` seam: static pinning, dial/accept,
 //! and refusal behavior.

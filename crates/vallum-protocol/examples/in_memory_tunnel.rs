@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 AND LicenseRef-MITNC-1.0
 
 //! Two Layer-3 `Device` endpoints exchanging an IPv4 packet entirely in memory via `HostRuntime`.
 
